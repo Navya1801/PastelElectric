@@ -1,17 +1,18 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/scout-light.gif"><source media="(prefers-color-scheme: light)" srcset="assets/scout-dark.gif"><img src="assets/scout-dark.gif" width="220" alt="Scout, a little ferret detective in a cap and scarf, waves, hugs a heart, reads a note, searches with a magnifying glass, cheers and curls up to sleep"></picture></p>
-<p align="center"><sub>(Scout changes colour with your GitHub theme)</sub></p>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/scout-light.gif"><source media="(prefers-color-scheme: light)" srcset="assets/scout-dark.gif"><img align="right" width="290" src="assets/scout-dark.gif" alt="Scout, a little ferret detective in a cap and scarf, waves, hugs a heart, reads a note, searches with a magnifying glass, cheers and curls up to sleep"></picture>
 
-<h1 align="center">PastelElectric</h1>
+# PastelElectric
 
-<p align="center"><b>Excel, but better: the spreadsheet that fills itself in.</b><br>Type a company into a row, or add it to the Google Sheet. An agent reads its website in a real browser, checks three other sources, decides whether it is a fit and fills in the rest of the row. It keeps itself running.</p>
+**Excel, but better: the spreadsheet that fills itself in.**
 
-<p align="center">
-<b>Live app:</b> LIVE_URL_HERE ·
-<b>Sheet:</b> SHEET_URL_HERE ·
-<b>Demo video:</b> VIDEO_URL_HERE
-</p>
+Type a company into a row, or add it to the Google Sheet. An agent reads its website in a real browser, checks three other sources, decides whether it is a fit and fills in the rest of the row. It keeps itself running.
+
+**Live app:** LIVE_URL_HERE<br>
+**Sheet:** SHEET_URL_HERE<br>
+**Demo video:** VIDEO_URL_HERE
 
 Built by Navya Thomas for the LH2 AI Labs Founder's Office Automation Intern task. Scout, the mascot, is Navya's own drawing.
+
+<br clear="right">
 
 ## What it does
 
