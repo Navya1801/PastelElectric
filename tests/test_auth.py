@@ -89,7 +89,7 @@ def test_only_the_owner_email_gets_the_old_files(tmp_path, monkeypatch):
 def test_templates_and_home(tmp_path, monkeypatch):
     c = make_client(tmp_path, monkeypatch)
     f = c.post("/api/files", json={"template": "monthly-budget"}).json()
-    assert f["name"] == "Monthly budget" and f["sheets"][0]["cells"][0][0] == "Category"
+    assert f["name"] == "Monthly budget" and f["sheets"][0]["cells"] == [["Category", "Planned (Rs)", "Actual (Rs)", "Left (Rs)"]]
     assert c.post("/api/files", json={"template": "nope"}).status_code == 400
     assert "Good" in c.get("/").text or "greet" in c.get("/").text
 

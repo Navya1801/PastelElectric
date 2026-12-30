@@ -245,7 +245,8 @@ def _make_file(me, name: str, template: str = "", sheets: list | None = None) ->
             raise HTTPException(400, "You have too many files; delete one first")
         name = (name or "").strip()[:120] or (tpl[0] if tpl else "Untitled spreadsheet")
         if sheets is None:
-            sheets = [{"name": "Sheet1", "cells": [list(r) for r in tpl[2]], "widths": list(tpl[1])}] if tpl else [blank_sheet()]
+            # like Excel: a template opens with its column headers only; the example rows are just the preview
+            sheets = [{"name": "Sheet1", "cells": [list(tpl[2][0])], "widths": list(tpl[1])}] if tpl else [blank_sheet()]
         sheets = clean_sheets(sheets) or [blank_sheet()]
         if len(json.dumps(sheets)) > MAX_BYTES:
             raise HTTPException(400, "This file is too big to save")
