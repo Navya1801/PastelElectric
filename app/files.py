@@ -127,6 +127,8 @@ def open_file(s, request: Request, fid: str, need: str = "view") -> tuple[Workbo
         _cfg["new_notebook"](me)
         wb = s.get(Workbook, fid)
     role = role_for(s, wb, me) if wb is not None else None
+    if role is None and wb is None and me is not None and fid == own_notebook_id(me) and not me.is_owner:
+        raise HTTPException(404, "You don't have a Company research notebook. You can make your own files from the home page.")
     if role is None:
         if me is None:
             raise HTTPException(401, "Sign in to open this file")
@@ -207,7 +209,7 @@ def list_files(request: Request):
             main = s.get(Workbook, nb_id)
         files = s.scalars(select(Workbook).where(Workbook.kind == "file", Workbook.owner == me.id)
                           .order_by(desc(Workbook.updated_at)).limit(MAX_FILES)).all()
-        return [_out(main, False)] + [_out(f, False) for f in files]
+        return ([_out(main, False)] if main is not None else []) + [_out(f, False) for f in files]
 
 
 @router.get("/api/files-shared")

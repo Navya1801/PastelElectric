@@ -33,11 +33,9 @@ def test_files_are_private_until_shared(tmp_path, monkeypatch):
     assert guest.get(f"/api/files/{f['id']}").status_code == 404
     assert guest.get("/api/table?nb=main").status_code == 404
     assert guest.get("/companies?nb=main").status_code == 404
-    mine = guest.get("/api/files").json()
-    assert mine[0]["id"].startswith("nb-") and all(x["id"] != f["id"] for x in mine)
-    t = guest.get("/api/table").json()
-    assert t["access"] == "owner" and [r["cells"][0] for r in t["rows"]][:3] == ["Razorpay", "Delhivery", "Freshworks"]
-    assert t["rows"][0]["cells"][2]                                           # the samples come with a note
+    assert guest.get("/api/files").json() == []                               # a new account starts blank
+    assert guest.get("/api/table").status_code == 404                         # with no notebook of its own
+    assert "Company research" not in guest.get("/").text.split("<h2>New</h2>")[1].split("</section>")[0]
     # shared as a viewer: can read, can't change, can't reshare
     assert owner.post(f"/api/files/{f['id']}/sharing", json={"email": "guest@example.com", "role": "view"}).status_code == 200
     got = guest.get(f"/api/files/{f['id']}").json()

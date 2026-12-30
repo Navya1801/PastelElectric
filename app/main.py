@@ -84,6 +84,8 @@ SAMPLE = [("Razorpay", "razorpay.com", "Payments company in Bengaluru"),
 def new_notebook(me) -> None:
     """Every account gets its own Company research notebook. Accounts other than the owner start
     with a few sample companies, so they can watch the agent fill the rows right away."""
+    if not me.is_owner:
+        return            # only the owner has a Company research notebook; new accounts start blank
     nb_id = files_mod.own_notebook_id(me)
     with Session() as s:
         if s.get(Workbook, nb_id) is not None:
@@ -92,8 +94,6 @@ def new_notebook(me) -> None:
         s.add(Workbook(id=nb_id, kind="main", name=files_mod.MAIN_NAME, sheets=[], owner=me.id,
                        link_access="restricted", agent_table=table))
         s.commit()
-    if not me.is_owner:
-        _run_in_background("new-account", nb_id=nb_id)
 
 
 def _on_new_user(uid: int, is_owner: bool) -> None:

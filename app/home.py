@@ -76,7 +76,7 @@ def _thumb(rows: list[list[str]], cols: int = 3) -> str:
     return "<div class=thumb><table>" + "".join(out) + "</table></div>"
 
 
-def _cards() -> str:
+def _cards(owner: bool) -> str:
     blank = ('<button class="tpl" onclick="fileNew()"><div class=thumb><table>'
              + "<tr><td></td><td>A</td><td>B</td><td>C</td></tr>"
              + "".join(f"<tr><td>{n}</td><td{' class=sel' if n == 1 else ''}></td><td></td><td></td></tr>" for n in range(1, 5))
@@ -91,7 +91,7 @@ def _cards() -> str:
              "<b>Company research</b><small>Scout fills the rows</small></a>")
     tpls = "".join(f'<button class="tpl" onclick="fromTemplate(\'{k}\')">{_thumb(v[2])}<b>{escape(v[0])}</b></button>'
                    for k, v in TEMPLATES.items())
-    return blank + agent + tpls
+    return blank + (agent if owner else "") + tpls
 
 
 HOME_JS = r"""
@@ -99,7 +99,7 @@ function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('on');
 function setTheme(name){root.dataset.theme=name;localStorage.setItem('pe-theme',name);
   document.querySelectorAll('.theme button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));}
 const T = {headers: [], rows: [], running: false};
-window.PET_HELLO = "Hi, I'm Scout! Open Company research and I'll look into any company you type.";
+window.PET_HELLO = IS_OWNER ? "Hi, I'm Scout! Open Company research and I'll look into any company you type." : "Hi, I'm Scout! Start a blank workbook or a template above.";
 const h = new Date().getHours(); $('#greet').textContent = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 let VIEW = 'recent', MINE = [], SHARED = [];
 const ROLE_NAME = {view: 'Viewer', edit: 'Editor'};
@@ -113,7 +113,7 @@ function render(){ const q = $('#q').value.trim().toLowerCase(); const ul = $('#
     ic.innerHTML = f.kind === 'main' ? MARKSVG : SHEETSVG; const box = document.createElement('div'); const b = document.createElement('b'); b.textContent = f.name;
     const s = document.createElement('span');
     if(VIEW === 'shared') s.textContent = 'Shared by ' + (f.owner_email || 'someone') + ' · ' + (ROLE_NAME[f.access] || f.access);
-    else if(f.kind === 'main'){ s.innerHTML = '<span class="pin">Pinned</span> · ' + (f.google_sheet ? 'the agent fills this one · synced with your Google Sheet' : 'your own practice copy, with sample companies for the agent to fill'); }
+    else if(f.kind === 'main'){ s.innerHTML = '<span class="pin">Pinned</span> · the agent fills this one' + (f.google_sheet ? ' · synced with your Google Sheet' : ''); }
     else s.textContent = f.sheet_count + (f.sheet_count === 1 ? ' sheet' : ' sheets') + (f.link_access && f.link_access !== 'restricted' ? ' · anyone with the link can ' + f.link_access : '');
     box.append(b, s); fn.append(ic, box); const w = document.createElement('span'); w.className = 'when'; w.textContent = when(f.updated_at);
     a.append(fn, w); li.append(a); ul.append(li); }); }
@@ -143,7 +143,7 @@ def render_home(me) -> str:
 <div class="hwrap"><nav class="rail" aria-label="Start"><a class="on" href="/">{ICON_HOME}Home</a>
 <button onclick="fileNew()">{ICON_NEW}New</button><button onclick="fileOpen()">{ICON_OPEN}Open</button></nav>
 <main class="hmain"><h1 id="greet">Hello</h1>
-<section><h2>New</h2><div class="tpls">{_cards()}</div></section>
+<section><h2>New</h2><div class="tpls">{_cards(bool(me and me.is_owner))}</div></section>
 <section><div class="rhead"><div class="pills" role="tablist"><button class="on" data-v="recent" onclick="show('recent')">Recent</button>
 <button data-v="shared" onclick="show('shared')">Shared with me</button></div>
 <label class="search">{ICON_SEARCH}<input id="q" type="search" placeholder="Search for a file" aria-label="Search for a file"></label></div>
@@ -153,7 +153,7 @@ def render_home(me) -> str:
 {SHARE_DIALOG}
 {PET_HTML}
 <div class="toast" id="toast" role="status"></div>
-<script>window.FILE_ID = 'main'; window.ON_FILE_PAGE = false; const MARKSVG = {json.dumps(marksvg)}; const SHEETSVG = {json.dumps(ICON_SHEET)};
+<script>const IS_OWNER = {json.dumps(bool(me and me.is_owner))}; window.FILE_ID = 'main'; window.ON_FILE_PAGE = false; const MARKSVG = {json.dumps(marksvg)}; const SHEETSVG = {json.dumps(ICON_SHEET)};
 {BASE_JS}
 {FILES_JS}
 {HOME_JS}
