@@ -9,7 +9,10 @@ import time
 import urllib.error
 import urllib.request
 
-BASE = os.environ["APP_URL"].rstrip("/")
+BASE = os.environ.get("APP_URL", "").strip().rstrip("/")
+if not BASE:
+    print("APP_URL is not set yet (add it as a repository variable once the app is live); nothing to do.")
+    sys.exit(0)
 TOKEN = os.environ.get("RUN_TOKEN", "")
 
 
