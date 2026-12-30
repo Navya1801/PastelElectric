@@ -1,14 +1,12 @@
 # PastelElectric
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/scout-light.gif"><source media="(prefers-color-scheme: light)" srcset="assets/scout-dark.gif"><img align="right" width="290" src="assets/scout-dark.gif" alt="Scout, a little ferret detective in a cap and scarf, waves, hugs a heart, reads a note, searches with a magnifying glass, cheers and curls up to sleep"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/scout-light.gif"><source media="(prefers-color-scheme: light)" srcset="assets/scout-dark.gif"><img align="right" width="220" src="assets/scout-dark.gif" alt="Scout, a little ferret detective in a cap and scarf, waves, hugs a heart, reads a note, searches with a magnifying glass, cheers and curls up to sleep"></picture>
 
 **Excel, but better: the spreadsheet that fills itself in.**
 
 Type a company into a row, or add it to the Google Sheet. An agent reads its website in a real browser, checks three other sources, decides whether it is a fit and fills in the rest of the row. It keeps itself running.
 
-**Live app:** LIVE_URL_HERE<br>
-**Sheet:** SHEET_URL_HERE<br>
-**Demo video:** VIDEO_URL_HERE
+**Live app:** LIVE_URL_HERE
 
 Built by Navya Thomas for the LH2 AI Labs Founder's Office Automation Intern task. Scout, the mascot, is Navya's own drawing.
 
@@ -42,6 +40,10 @@ PastelElectric looks and works like a basic Excel sheet, with the agent built in
 ![PastelElectric in the Pastel theme](assets/dashboard.png)
 
 ![PastelElectric in the Electric theme](assets/electric.png)
+
+## Demo video
+
+VIDEO_URL_HERE
 
 
 ## How it works
