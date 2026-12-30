@@ -8,8 +8,6 @@ Type a company into a row, or add it to the Google Sheet. An agent reads its web
 
 **Live app:** LIVE_URL_HERE
 
-Built by Navya Thomas for the LH2 AI Labs Founder's Office Automation Intern task. Scout, the mascot, is Navya's own drawing.
-
 <br clear="right">
 
 ## What it does
