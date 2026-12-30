@@ -1,0 +1,25 @@
+# Render Blueprint: free Docker web service. Secrets are typed into Render's dashboard, not here.
+services:
+  - type: web
+    name: company-intel-agent
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_SHEET_ID
+        sync: false
+      - key: GOOGLE_SHEET_TAB
+        value: Companies
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: RUN_TOKEN
+        generateValue: true
+      - key: POLL_MINUTES
+        value: "5"
