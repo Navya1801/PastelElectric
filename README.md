@@ -1,6 +1,6 @@
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/scout-light.gif"><source media="(prefers-color-scheme: light)" srcset="assets/scout-dark.gif"><img align="right" width="290" src="assets/scout-dark.gif" alt="Scout, a little ferret detective in a cap and scarf, waves, hugs a heart, reads a note, searches with a magnifying glass, cheers and curls up to sleep"></picture>
-
 # PastelElectric
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/scout-light.gif"><source media="(prefers-color-scheme: light)" srcset="assets/scout-dark.gif"><img align="right" width="290" src="assets/scout-dark.gif" alt="Scout, a little ferret detective in a cap and scarf, waves, hugs a heart, reads a note, searches with a magnifying glass, cheers and curls up to sleep"></picture>
 
 **Excel, but better: the spreadsheet that fills itself in.**
 
