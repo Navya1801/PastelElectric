@@ -113,7 +113,7 @@ function render(){ const q = $('#q').value.trim().toLowerCase(); const ul = $('#
     ic.innerHTML = f.kind === 'main' ? MARKSVG : SHEETSVG; const box = document.createElement('div'); const b = document.createElement('b'); b.textContent = f.name;
     const s = document.createElement('span');
     if(VIEW === 'shared') s.textContent = 'Shared by ' + (f.owner_email || 'someone') + ' · ' + (ROLE_NAME[f.access] || f.access);
-    else if(f.kind === 'main'){ s.innerHTML = '<span class="pin">Pinned</span> · the agent fills this one' + (f.google_sheet ? ' · synced with your Google Sheet' : ''); }
+    else if(f.kind === 'main'){ s.innerHTML = '<span class="pin">Pinned</span> · ' + (f.google_sheet ? 'the agent fills this one · synced with your Google Sheet' : 'your own practice copy, with sample companies for the agent to fill'); }
     else s.textContent = f.sheet_count + (f.sheet_count === 1 ? ' sheet' : ' sheets') + (f.link_access && f.link_access !== 'restricted' ? ' · anyone with the link can ' + f.link_access : '');
     box.append(b, s); fn.append(ic, box); const w = document.createElement('span'); w.className = 'when'; w.textContent = when(f.updated_at);
     a.append(fn, w); li.append(a); ul.append(li); }); }
