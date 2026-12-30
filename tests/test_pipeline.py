@@ -84,7 +84,7 @@ def test_one_bad_company_does_not_stop_the_run(settings, sheet, monkeypatch):
     assert [e["company"] for e in out2["errors"]] == ["Broken Co"]
 
 
-def test_changed_input_is_judged_again(settings, sheet, monkeypatch):
+def test_filled_rows_stay_filled_until_asked(settings, sheet, monkeypatch):
     calls = []
     monkeypatch.setattr(pipeline, "enrich", fake_enrich(calls))
     monkeypatch.setattr(pipeline, "judge", fake_judge)
@@ -92,8 +92,29 @@ def test_changed_input_is_judged_again(settings, sheet, monkeypatch):
     pipeline.run_once(settings, sheet=sheet)
     sheet.write(2, {"Website": "acme-new.example"})
     out = pipeline.run_once(settings, sheet=sheet)
-    assert len(out["processed"]) == 1
-    assert counts(settings) == (1, 2)  # same company, verdict history kept
+    assert out["processed"] == []                         # an edit or a scheduled run never re-judges
+    out = pipeline.run_once(settings, sheet=sheet, force=["Acme Logistics"])
+    assert len(out["processed"]) == 1                     # Fill this row again does
+    out = pipeline.run_once(settings, sheet=sheet, force=["*"])
+    assert len(out["processed"]) == 1                     # and so does Run agent
+    assert counts(settings) == (1, 3)  # same company, verdict history kept
+
+
+def test_no_model_never_replaces_a_good_verdict(settings, sheet, monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, "enrich", fake_enrich(calls))
+    monkeypatch.setattr(pipeline, "judge", fake_judge)
+    sheet.add_company("Acme Logistics")
+    pipeline.run_once(settings, sheet=sheet)
+    good = sheet.read_rows()[0].fit
+    monkeypatch.setattr(pipeline, "judge", lambda *a, **k: ({**GOOD_VERDICT, "fit": "insufficient_evidence",
+                                                             "confidence": 0.2, "grounding_notes": []}, "rules-fallback"))
+    out = pipeline.run_once(settings, sheet=sheet, force=["*"])
+    assert out["processed"][0]["judge"] == "kept-earlier"
+    assert sheet.read_rows()[0].fit == good and counts(settings) == (1, 1)
+    sheet.write(2, {"Fit": "Insufficient evidence"})          # the Sheet drifted
+    out = pipeline.run_once(settings, sheet=sheet)
+    assert out["restored"] == 1 and sheet.read_rows()[0].fit == good
 
 
 def test_cleared_verdict_is_restored_without_new_work(settings, sheet, monkeypatch):

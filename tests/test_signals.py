@@ -70,7 +70,7 @@ def test_api_sources_fail_softly(monkeypatch):
     for mod in (wikipedia, github, hackernews):
         monkeypatch.setattr(mod, "http_get_json", down)
     for r in (wikipedia.fetch("Acme"), github.fetch("Acme", None), hackernews.fetch("Acme")):
-        assert r["ok"] is False and "429" in r["error"]
+        assert r["ok"] is False and "Rate limit" in r["error"] and "http" not in r["error"]
 
 
 def test_github_needs_a_real_match(monkeypatch):

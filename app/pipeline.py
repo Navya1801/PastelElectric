@@ -17,7 +17,7 @@ from datetime import timedelta, timezone
 from sqlalchemy import select
 
 from app.config import Settings
-from app.db import Company, Verdict, save_signals, session_factory, start_run, upsert_company, utcnow
+from app.db import Company, Verdict, best_verdict, save_signals, session_factory, start_run, upsert_company, utcnow
 from app.enrich import enrich
 from app.judge import judge
 from app.sheets import SheetRow, open_sheet
@@ -65,19 +65,22 @@ def sheet_values(v: Verdict) -> dict[str, str]:
     }
 
 
+QUOTA_WAIT_HOURS = 3
+
+
 def needs_work(row: SheetRow, company: Company | None, h: str, recheck_days: int) -> str | None:
+    """Once a row is filled it stays filled. Only new rows, rows no model has judged yet and empty new
+    columns get work by themselves; anything else waits until someone presses Run agent or Fill this row again."""
     if company is None:
         return "new company"
+    waited = company.checked_at and utcnow() - company.checked_at < timedelta(hours=QUOTA_WAIT_HOURS)
+    best = best_verdict(company)
+    if best is None or best.judge == "rules-fallback":
+        if company.status in ("quota", "error") and waited:
+            return None      # no model answered last time: wait a few hours instead of trying every run
+        return "no verdict yet" if best is None else "waiting for a model"
     if any(not v for v in row.extra.values()):
         return "new column to fill"
-    if company.input_hash != h:
-        return "input changed"
-    if company.status in ("new", "error", "processing"):
-        return f"previous status {company.status}"
-    if not company.verdicts:
-        return "no verdict yet"
-    if company.checked_at and utcnow() - company.checked_at > timedelta(days=recheck_days):
-        return "verdict is stale"
     return None
 
 
@@ -99,6 +102,15 @@ def process_company(row: SheetRow, settings: Settings, Session, sheet, reason: s
         if context.get("website") and context.get("website_source") != "guessed":
             c.website = c.website or context["website"]
         save_signals(s, c, signals)
+        earlier = best_verdict(c)
+        if judge_name == "rules-fallback" and earlier is not None and earlier.judge != "rules-fallback":
+            # No model answered. Never replace a good verdict with basic checks: keep it and try later.
+            c.input_hash, c.status, c.checked_at = h, "quota", utcnow()
+            c.last_error = "no model answered; kept the earlier verdict and will try again later"
+            s.commit()
+            sheet.write(row.row_number, sheet_values(earlier))
+            return {"company": row.company, "fit": earlier.fit, "confidence": earlier.confidence,
+                    "signals_ok": f"{sum(1 for x in signals if x['ok'])}/{len(signals)}", "judge": "kept-earlier"}
         v = Verdict(company_id=c.id, fit=verdict["fit"], confidence=verdict["confidence"],
                     reasoning=verdict["reasoning"], follow_up=verdict["follow_up_question"],
                     evidence={"items": verdict["evidence"], "criteria": verdict["criteria"],
@@ -109,7 +121,7 @@ def process_company(row: SheetRow, settings: Settings, Session, sheet, reason: s
                     judge=judge_name)
         s.add(v)
         c.input_hash = h
-        c.status = "done" if judge_name != "rules-fallback" else "error"
+        c.status = "done" if judge_name != "rules-fallback" else "quota"
         c.last_error = None if judge_name != "rules-fallback" else "no model answered; will retry"
         c.checked_at = utcnow()
         s.commit()
@@ -135,6 +147,7 @@ def run_once(settings: Settings, trigger: str = "cli", force: list[str] | None =
     summary: dict = {"run_id": run_id, "trigger": trigger, "processed": [], "skipped": 0,
                      "restored": 0, "errors": []}
     force_keys = {f.strip().lower() for f in (force or [])}
+    force_all = "*" in force_keys
     try:
         sheet = sheet or open_sheet(settings)
         rows = sheet.read_rows()
@@ -149,17 +162,18 @@ def run_once(settings: Settings, trigger: str = "cli", force: list[str] | None =
                 with Session() as s:
                     c = s.scalar(select(Company).where(Company.key == key))
                     if c and c.verdicts:
-                        sheet.write(row.row_number, sheet_values(c.verdicts[-1]))
+                        sheet.write(row.row_number, sheet_values(best_verdict(c)))
                         summary["restored"] += 1
                 continue
             with Session() as s:
                 c = s.scalar(select(Company).where(Company.key == key))
                 reason = needs_work(row, c, h, settings.recheck_days)
-                if row.company.strip().lower() in force_keys:
+                if force_all or row.company.strip().lower() in force_keys:
                     reason = "run on demand"
                 if reason is None:
-                    if not row.fit and c and c.verdicts:
-                        sheet.write(row.row_number, sheet_values(c.verdicts[-1]))
+                    best = best_verdict(c)
+                    if best is not None and row.fit != sheet_values(best)["Fit"]:
+                        sheet.write(row.row_number, sheet_values(best))     # the Sheet drifted: put the verdict back
                         summary["restored"] += 1
                     else:
                         summary["skipped"] += 1

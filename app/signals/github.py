@@ -2,13 +2,37 @@
 a token raises that limit). Shows whether the company ships software in the open and how recently."""
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 
 from app.db import company_key
 from app.signals.base import domain_of, http_get_json, result
 
+_paused_until = 0.0          # GitHub said "rate limit": leave it alone for a while
+_cache: dict[tuple, tuple[float, dict]] = {}
+CACHE_SECONDS = 6 * 3600
+PAUSE_SECONDS = 30 * 60
+
 
 def fetch(name: str, website: str | None, token: str = "") -> dict:
+    global _paused_until
+    src = "github"
+    now = time.time()
+    ck = (company_key(name), domain_of(website))
+    if ck in _cache and now - _cache[ck][0] < CACHE_SECONDS:
+        return _cache[ck][1]
+    if now < _paused_until:
+        return result(src, False, {"searched": name}, "rate limit reached")
+    out = _fetch(name, website, token)
+    low = (out.get("error") or "").lower()
+    if not out["ok"] and "rate limit" in low:
+        _paused_until = now + PAUSE_SECONDS
+    else:
+        _cache[ck] = (now, out)
+    return out
+
+
+def _fetch(name: str, website: str | None, token: str = "") -> dict:
     src = "github"
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:

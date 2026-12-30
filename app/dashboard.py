@@ -8,6 +8,8 @@ from __future__ import annotations
 from html import escape
 from urllib.parse import quote
 
+from app.signals.base import plain_error
+
 COLS = ["Company", "Website", "Verdict", "Confidence", "Operating business", "Momentum", "Automation need",
         "Within reach", "Next question", "Sources", "Last checked"]
 SOURCE_NAMES = {"website_browser": "Website", "wikipedia": "Wikipedia",
@@ -117,9 +119,9 @@ h2{font:600 13px Instrument,sans-serif;color:var(--soft);margin:30px 0 10px}
 .checks b{font-weight:600}
 .ask{font:700 19px/1.35 Bricolage,Instrument,sans-serif;margin:0;max-width:60ch}
 .sources{border:1px solid var(--line);border-radius:12px;background:var(--panel)}
-.src{display:grid;grid-template-columns:150px 80px 1fr;gap:12px;padding:11px 14px;border-top:1px solid var(--line);font-size:13.5px;align-items:baseline}
+.src{display:grid;grid-template-columns:150px 80px minmax(0,1fr);gap:12px;padding:11px 14px;border-top:1px solid var(--line);font-size:13.5px;align-items:baseline}
 .src:first-child{border-top:0}.src .ok{color:var(--fit);font-weight:600}.src .bad{color:var(--no);font-weight:600}
-.src .w{color:var(--soft)}.src .k b{font-weight:600}.src .k small{display:block;color:var(--faint);font-size:12px}
+.src .w{color:var(--soft);overflow-wrap:anywhere;min-width:0}.src .k b{font-weight:600}.src .k small{display:block;color:var(--faint);font-size:12px}
 .hist{font:12.5px DMMono,ui-monospace,monospace;color:var(--faint)}
 .empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:70px 20px;color:var(--soft)}
 .empty img{width:170px;height:170px}.empty h1{font:700 26px Bricolage,sans-serif;color:var(--ink);margin:10px 0 6px}
@@ -212,7 +214,7 @@ def _case_file(v: dict) -> str:
 def _signal_summary(s: dict) -> str:
     d = s.get("data") or {}
     if not s.get("ok"):
-        return escape(s.get("error") or "did not work")
+        return escape(plain_error(s.get("error")) or "did not work")
     src = s["source"]
     if src == "website_browser":
         bits = [f'"{d.get("title")}"' if d.get("title") else "page loaded"]
@@ -322,7 +324,7 @@ table.sheet{border-collapse:separate;border-spacing:0;font-size:13px;min-width:1
 .panel .head h1{font-size:25px}.panel .verdict{margin-top:16px}.panel .verdict .call{font-size:21px}
 .panel .conf .bar{width:110px}.panel .why{font-size:14.5px}
 .panel .case{grid-template-columns:1fr 1fr}.panel .crit:nth-child(3){border-left:0}.panel .crit:nth-child(n+3){border-top:1px solid var(--line)}
-.panel .src{grid-template-columns:110px 64px 1fr;font-size:13px}.panel .ask{font-size:17px}
+.panel .src{grid-template-columns:110px 64px minmax(0,1fr);font-size:13px}.panel .ask{font-size:17px}
 .panel .x{float:right;color:var(--faint);text-decoration:none;font-size:20px;line-height:1;margin:-4px -6px 0 0;padding:4px 8px;border-radius:6px}
 .panel .x:hover{background:var(--sel);color:var(--ink)}
 .tabs{display:flex;align-items:stretch;border-top:1px solid var(--line);background:var(--ground);font-size:13px;min-height:36px}

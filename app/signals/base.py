@@ -14,8 +14,28 @@ import httpx
 USER_AGENT = "company-intel-agent/1.0 (internship assignment; public pages only)"
 
 
+def plain_error(error: str | None) -> str | None:
+    """A short message a person can read, never a raw exception with URLs in it."""
+    if not error:
+        return error
+    e = str(error)
+    low = e.lower()
+    if "rate limit" in low or " 429" in low or "'429" in low:
+        return "Rate limit reached, so this source was skipped. It will be tried again later."
+    if "403" in low:
+        return "The site refused the request."
+    if "404" in low:
+        return "Nothing was found there."
+    if "timed out" in low or "timeout" in low:
+        return "The site took too long to answer."
+    e = re.sub(r"https?://\S+", "", e)
+    e = re.sub(r"\s*For more information check:?\s*", " ", e)
+    e = re.sub(r"\s+", " ", e).strip(" .")
+    return (e[:140] + "…") if len(e) > 140 else (e or "It didn't work this time.")
+
+
 def result(source: str, ok: bool, data: dict | None = None, error: str | None = None) -> dict:
-    return {"source": source, "ok": ok, "data": data or {}, "error": error}
+    return {"source": source, "ok": ok, "data": data or {}, "error": plain_error(error)}
 
 
 def http_get_json(url: str, params: dict | None = None, headers: dict | None = None,

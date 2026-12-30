@@ -245,3 +245,11 @@ def start_run(s: Session, trigger: str, stale_minutes: int = 30, owner: str = "m
     s.add(run)
     s.commit()
     return run
+
+
+def best_verdict(c):
+    """The verdict to show: the newest one a model gave, or the newest of any kind if a model never answered."""
+    if not c or not c.verdicts:
+        return None
+    good = [v for v in c.verdicts if v.judge != "rules-fallback"]
+    return (good or c.verdicts)[-1]

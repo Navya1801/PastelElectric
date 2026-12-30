@@ -21,7 +21,7 @@ from app import auth
 from app import files as files_mod
 from app.ask import answer as scout_answer
 from app.config import get_settings
-from app.db import Company, Run, Workbook, clear_interrupted, company_key, session_factory
+from app.db import Company, Run, Workbook, best_verdict, clear_interrupted, company_key, session_factory
 from app.pipeline import FIT_LABELS, run_once
 from app.sheets import (
     HEADERS,
@@ -49,6 +49,9 @@ def sheet_for(nb_id: str):
     return open_sheet(settings) if nb_id == files_mod.MAIN_ID else NotebookSheet(Session, nb_id)
 
 
+MAIN_NB = "main"
+
+
 def _run_soon(trigger: str, nb_id: str = "main", delay: float = 6.0) -> None:
     """Typing fires many saves; wait until the person pauses (so the website typed after the name is used)."""
     if _debounce.get(nb_id):
@@ -60,6 +63,8 @@ def _run_soon(trigger: str, nb_id: str = "main", delay: float = 6.0) -> None:
 
 
 def _run_in_background(trigger: str, force: list[str] | None = None, nb_id: str = "main") -> None:
+    if nb_id != MAIN_NB:
+        return   # only the owner's Company research notebook runs the agent
     def go():
         # If another run is going, wait for it and then run, so a row added mid-run is not left for later.
         for _ in range(120):
@@ -189,7 +194,7 @@ app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")
 
 
 def _verdict_dict(c: Company) -> dict:
-    v = c.verdicts[-1] if c.verdicts else None
+    v = best_verdict(c)
     out = {"company": c.name, "key": c.key, "website": c.website, "status": c.status,
            "last_error": c.last_error,
            "checked_at": c.checked_at.isoformat() + "Z" if c.checked_at else None,
@@ -287,7 +292,10 @@ def trigger_run(request: Request, body: RunRequest | None = None, authorization:
             raise HTTPException(429, "a run was started less than a minute ago; try again shortly")
         _last_public_trigger[nb_id] = now
     trig = (body.trigger if body and body.trigger and authed else None) or ("api-token" if authed else "api")
-    _run_in_background(trig, body.companies if body else None, nb_id=nb_id)
+    companies = body.companies if body else None
+    if not authed and not companies:
+        companies = ["*"]      # the Run agent button checks every row again; scheduled runs only fill empty ones
+    _run_in_background(trig, companies, nb_id=nb_id)
     return {"started": True, "trigger": trig, "check": "/api/runs"}
 
 
