@@ -41,11 +41,6 @@ PastelElectric looks and works like a basic Excel sheet, with the agent built in
 
 ![PastelElectric in the Electric theme](assets/electric.png)
 
-## Demo video
-
-VIDEO_URL_HERE
-
-
 ## How it works
 
 ```mermaid
