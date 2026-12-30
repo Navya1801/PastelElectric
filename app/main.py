@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import desc, select
 
 import app.judge as judge_mod
+from app import files as files_mod
 from app.ask import answer as scout_answer
 from app.config import get_settings
 from app.db import Company, Run, clear_interrupted, company_key, session_factory
@@ -81,6 +82,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Scout: company intelligence agent", lifespan=lifespan)
+app.include_router(files_mod.setup(Session, lambda: get_table()))
 app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
 
 
@@ -200,6 +202,8 @@ def _invalidate():
 
 class AskRequest(BaseModel):
     question: str
+    file_id: str | None = None   # ask about one sheet of a saved file instead of the Companies sheet
+    sheet: int = 0
 
 
 _ask_times: list[float] = []
@@ -216,7 +220,13 @@ def ask_scout(body: AskRequest):
     if len(_ask_times) >= 12:
         raise HTTPException(429, "Scout needs a short break; try again in a minute")
     _ask_times.append(now)
-    table = get_table()
+    if body.file_id:
+        _, sheets = files_mod._all_sheets(body.file_id)
+        cells = sheets[body.sheet]["cells"] if 0 <= body.sheet < len(sheets) else []
+        headers = cells[0] if cells else []
+        table = {"headers": headers, "rows": [{"cells": r} for r in cells[1:]]}
+    else:
+        table = get_table()
     text, source = scout_answer(q, table["headers"], table["rows"], settings)
     return {"answer": text, "source": source}
 
@@ -338,6 +348,14 @@ def home():
     sheet_url = (f"https://docs.google.com/spreadsheets/d/{settings.sheet_id}/edit"
                  if settings.sheet_id else None)
     return render_workbook(sheet_url, settings)
+
+
+@app.get("/file/{fid}", response_class=HTMLResponse)
+def file_page(fid: str):
+    from app.book import render_book
+    with Session() as s:
+        files_mod._get(s, fid)       # 404 for a file that doesn't exist
+    return HTMLResponse(render_book(fid))
 
 
 @app.get("/runs", response_class=HTMLResponse)

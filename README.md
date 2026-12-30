@@ -31,6 +31,8 @@ PastelElectric looks and works like a basic Excel sheet, with the agent built in
 - **Type a company, get a row:** write a name in column A and the agent fills Fit, Confidence, Reasoning, Evidence and a follow-up question. Every edit is saved to the Google Sheet, so both stay in step.
 - **Your own columns:** add a column like `Founded`, `Headquarters` or `CEO` and the agent fills it for every company from what the column is called.
 - **Images in, rows out:** upload a photo or screenshot of a list, a card or a slide, and Gemini reads it into rows under the columns you have.
+- **Files and sheets, like Google Sheets:** a File menu to make a new file, open saved ones, make a copy, rename and delete, with sheet tabs (+ to add, double-click to rename, right-click to duplicate or delete). Files save as you type and are kept in the database, so they are still there next time.
+- **Download:** any file as Excel (.xlsx, formulas kept and worked out by Excel) or one sheet as CSV.
 - **Case file:** click any row to see the full reasoning, every piece of evidence and where it came from.
 - **Scout:** a small detective ferret who lives in the corner. He naps when nothing is happening, hugs a heart when you hover over him, searches with his magnifier while rows fill, cheers when one finishes, and reads his notes while answering questions. Click him to ask about your sheet ("which companies are a strong fit?", "what's the average confidence?"). He answers from the sheet only.
 - **Two themes:** Pastel (beige, cream and lavender) and Electric (black, plum and coral).
@@ -127,7 +129,7 @@ pip install -r requirements-dev.txt
 playwright install chromium
 cp .env.example .env          # leave it empty to use a local CSV "sheet" and SQLite
 uvicorn app.main:app --reload # open http://localhost:8000 and type a company in column A
-pytest -q                     # 42 tests, including a real browser test
+pytest -q                     # 49 tests, including a real browser test
 ```
 
 Without a Gemini key the agent still runs and marks rows as "basic checks only". Image upload needs the key, and Scout then answers only the common questions (fits, counts, averages, follow-ups).
@@ -147,6 +149,13 @@ Without a Gemini key the agent still runs and marks rows as "basic checks only".
 | GET | `/` | The PastelElectric spreadsheet |
 | GET | `/runs` | Run history |
 | GET | `/health` | Status, scheduler, last run |
+| GET | `/api/files` | Saved files |
+| POST | `/api/files` | New file |
+| GET / PUT / DELETE | `/api/files/{id}` | Open, save (name and sheets) or delete a file |
+| POST | `/api/files/{id}/copy` | Make a copy |
+| GET | `/api/files/{id}/export.xlsx` | Download as Excel |
+| GET | `/api/files/{id}/export.csv?sheet=0` | Download one sheet as CSV |
+| GET | `/file/{id}` | A saved file's page |
 | GET | `/api/companies?fit=strong_fit` | All companies and their latest verdict, optionally filtered |
 | GET | `/api/companies/{name}` | One company: verdict, raw signals and verdict history |
 | GET | `/api/runs` | Recent runs and what each did |
@@ -171,6 +180,9 @@ app/
   db.py           SQLAlchemy models, run lock
   workbook.py     the PastelElectric spreadsheet page, themes and Scout
   ask.py          Scout's answers: Gemini over the sheet, with an offline fallback
+  files.py        saved files and sheet tabs, Excel and CSV downloads
+  book.py         a saved file's page
+  filesui.py      the File menu, Open dialog and tab styles both pages share
   dashboard.py    run history page and the case file panel
   static/         fonts, the open-source grid (Jspreadsheet CE, MIT) and Scout's poses
 tests/            pipeline, judge, signals (real browser on local pages), API

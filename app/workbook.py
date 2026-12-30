@@ -9,6 +9,8 @@ from __future__ import annotations
 from html import escape
 from urllib.parse import quote
 
+from app.filesui import FILES_CSS, FILES_JS, OPEN_DIALOG, file_menu  # noqa: E402
+
 MARK = """<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="3" width="26" height="26" rx="7" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M3 12.5h26M12.5 3v26" stroke="currentColor" stroke-width="2.2" opacity=".45"/><path d="M19.6 13.6l-4.3 6.1h3.1l-1.6 5.3 5.2-7h-3.2l1.9-4.4z" fill="currentColor"/></svg>"""
 ICONS = {
     "run": '<svg viewBox="0 0 16 16"><path d="M4.5 3.2v9.6L12.6 8z" fill="currentColor"/></svg>',
@@ -18,6 +20,88 @@ ICONS = {
     "out": '<svg viewBox="0 0 16 16"><path d="M6 3h7v7M13 3L5.5 10.5M11 9.5V13H3V5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     "refill": '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 }
+
+PET_HTML = """<div class="pet" id="pet">
+<div class="chat" id="chat" hidden role="dialog" aria-label="Ask Scout"><div class="ch"><span>Ask Scout</span><button onclick="petHide()" title="Hide Scout" aria-label="Hide Scout">–</button><button onclick="chatClose()" aria-label="Close">×</button></div>
+<div class="log" id="chatlog"><div class="m him">Hi, I'm Scout. Ask me anything about your sheet.</div></div>
+<div class="chips"><button onclick="askScout('Which companies are a strong fit?')">Strong fits?</button><button onclick="askScout('What is the average confidence?')">Average confidence</button><button onclick="askScout('What should I ask each company next?')">What to ask next</button></div>
+<form onsubmit="event.preventDefault();askScout($('#askin').value)"><input id="askin" maxlength="400" placeholder="Ask about your companies" autocomplete="off"><button>Ask</button></form></div>
+<div class="say" id="say" hidden></div>
+<button class="petfig" id="petfig" data-p="" onclick="petClick()" aria-label="Scout, click to ask a question"><span class="set sp"><span class="pose p-idle"><span class="tail"><img src="/static/scout/dark-idle-tail.png" alt=""></span><img src="/static/scout/dark-idle-body.png" alt=""></span><span class="pose p-wave"><img src="/static/scout/dark-wave.png" alt=""></span><span class="pose p-heart"><img src="/static/scout/dark-heart.png" alt=""></span><span class="pose p-read"><img src="/static/scout/dark-read.png" alt=""></span><span class="pose p-sleep"><img src="/static/scout/dark-sleep.png" alt=""></span><span class="pose p-search"><img src="/static/scout/dark-search.png" alt=""></span><span class="pose p-cheer"><img src="/static/scout/dark-cheer.png" alt=""></span></span><span class="set se"><span class="pose p-idle"><span class="tail"><img src="/static/scout/light-idle-tail.png" alt=""></span><img src="/static/scout/light-idle-body.png" alt=""></span><span class="pose p-wave"><img src="/static/scout/light-wave.png" alt=""></span><span class="pose p-heart"><img src="/static/scout/light-heart.png" alt=""></span><span class="pose p-read"><img src="/static/scout/light-read.png" alt=""></span><span class="pose p-sleep"><img src="/static/scout/light-sleep.png" alt=""></span><span class="pose p-search"><img src="/static/scout/light-search.png" alt=""></span><span class="pose p-cheer"><img src="/static/scout/light-cheer.png" alt=""></span></span><i class="zz">z</i><i class="zz b">z</i></button>
+</div>
+"""
+
+BASE_JS = r"""
+// Formula helpers the basic engine gets wrong or lacks: plain functions on window are picked up by the grid.
+const flat = a => Array.isArray(a) ? a.flat(Infinity) : [a];
+function matches(v, crit){ const c = String(crit).trim(); const m = c.match(/^(<=|>=|<>|=|<|>)(.*)$/);
+  const op = m ? m[1] : '='; const rhs = m ? m[2] : c; const nv = parseFloat(v), nr = parseFloat(rhs);
+  const num = !isNaN(nv) && !isNaN(nr) && rhs.trim() !== '';
+  const a = num ? nv : String(v ?? '').trim().toLowerCase(), b = num ? nr : rhs.trim().toLowerCase();
+  return op==='='?a==b:op==='<>'?a!=b:op==='<'?a<b:op==='>'?a>b:op==='<='?a<=b:a>=b; }
+// The grid passes a range as separate values, so the criterion is found by position.
+window.COUNTIF = (...a) => { const crit = a.pop(); return a.map(flat).flat().filter(v => matches(v, crit)).length; };
+function splitIf(a){ a = a.map(flat).flat(); if(a.length >= 3 && a.length % 2 === 1){ const n = (a.length - 1) / 2; return [a.slice(0, n), a[n], a.slice(n + 1)]; }
+  const crit = a.pop(); return [a, crit, a]; }
+window.SUMIF = (...a) => { const [r, crit, s] = splitIf(a); return r.reduce((t, v, i) => t + (matches(v, crit) ? (parseFloat(s[i]) || 0) : 0), 0); };
+window.AVERAGEIF = (...a) => { const [r, crit, s] = splitIf(a); let n = 0, t = 0;
+  r.forEach((v, i) => { if(matches(v, crit)){ const f = parseFloat(s[i]); if(!isNaN(f)){ n++; t += f; } } }); return n ? t / n : 0; };
+window.COUNTA = (...args) => args.map(flat).flat().filter(v => String(v ?? '').trim() !== '').length;
+const $ = s => document.querySelector(s);
+const root = document.documentElement;
+"""
+
+PET_JS = r"""
+const pet = $('#pet'), fig = $('#petfig'); let sayTimer, prevStatus = {}, petBusy = false, petReady = false, petWaiting = {};
+let curPose = '', introUntil = 0, tempPose = '', tempUntil = 0, hovering = false, asking = false;
+function say(text, ms=4200){ const b=$('#say'); if(!$('#chat').hidden) return; b.textContent=text; b.hidden=false; clearTimeout(sayTimer); sayTimer=setTimeout(()=>b.hidden=true, ms); }
+function wantedPose(){ const now = Date.now();
+  if(now < introUntil) return 'wave';
+  if(tempPose && now < tempUntil) return tempPose;
+  if(asking) return 'read';
+  if(hovering) return 'heart';
+  if(petBusy) return 'search';
+  if(!$('#chat').hidden) return 'idle';
+  return 'sleep'; }
+function setPose(p){ if(p===curPose) return; curPose = p; fig.dataset.p = p;
+  document.querySelectorAll('.petfig .pose').forEach(el => el.classList.toggle('on', el.classList.contains('p-'+p))); }
+function petTick(){ setPose(wantedPose()); }
+setInterval(petTick, 250);
+function flash(p, ms){ tempPose = p; tempUntil = Date.now() + ms; petTick(); }
+function boop(){ fig.classList.remove('boop'); void fig.offsetWidth; fig.classList.add('boop'); setTimeout(()=>fig.classList.remove('boop'), 520); }
+fig.addEventListener('mouseenter', ()=>{ hovering = true; petTick(); });
+fig.addEventListener('mouseleave', ()=>{ hovering = false; petTick(); });
+function petClick(){ boop(); const c=$('#chat'); c.hidden=!c.hidden; $('#say').hidden=true; if(!c.hidden) setTimeout(()=>$('#askin').focus(), 50); petTick(); }
+function chatClose(){ $('#chat').hidden=true; petTick(); }
+function petHide(){ pet.classList.add('hidden'); $('#petshow').hidden=false; localStorage.setItem('pe-pet','hidden'); }
+function petShow(){ pet.classList.remove('hidden'); $('#petshow').hidden=true; localStorage.removeItem('pe-pet'); introUntil = Date.now() + 2600; petTick(); say("I'm back. Hover to say hi, click to ask me something."); }
+function addMsg(text, who){ const d=document.createElement('div'); d.className='m '+who; d.textContent=text; $('#chatlog').appendChild(d); $('#chatlog').scrollTop=1e6; return d; }
+async function askScout(q){ q=(q||'').trim(); if(!q) return; $('#chat').hidden=false; $('#askin').value=''; addMsg(q,'me');
+  if(/^(thanks?|thank you|thx|ty|love (it|you)|you'?re (the )?best|good (boy|job))\b/i.test(q)){ flash('heart', 2600); addMsg('Happy to help!', 'him'); return; }
+  const t=addMsg('Scout is reading…','him typing'); asking = true; petTick();
+  if(window.beforeAsk){ try{ await beforeAsk(); }catch(e){} }
+  try{ const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({question:q}, window.askExtra ? askExtra() : {}))}); const j=await r.json();
+    t.classList.remove('typing'); t.textContent = r.ok ? j.answer : (j.detail||'I could not answer that just now.'); }
+  catch(e){ t.classList.remove('typing'); t.textContent='I could not reach the sheet just now.'; }
+  finally{ asking = false; flash('read', 2400); $('#chatlog').scrollTop=1e6; } }
+function petExpect(y){ const ci = T.headers.findIndex(h=>h.trim().toLowerCase()==='company'); const name = (grid && grid.getValueFromCoords(ci<0?0:ci, y)) || 'this company';
+  petWaiting[String(name).trim().toLowerCase()] = true; petBusy = true; petTick(); say("Got it. I'll look into " + name + '…', 4200); }
+function petWatch(){
+  const ci = T.headers.findIndex(h=>h.trim().toLowerCase()==='company'), fi = T.headers.findIndex(h=>h.trim().toLowerCase()==='fit');
+  const busyRow = T.rows.find(r=>r.status==='processing');
+  T.rows.forEach(r => { if(!r.key) return; const was = prevStatus[r.key], name = (r.cells[ci]||'').trim();
+    if(petReady && r.status==='processing' && was!=='processing' && !petWaiting[name.toLowerCase()]) say('Looking into ' + (name||'this company') + '…', 3800);
+    if(petReady && r.status==='done' && was!=='done'){ delete petWaiting[name.toLowerCase()]; const fit = fi>=0 ? r.cells[fi] : '';
+      flash('cheer', 2300); say('Done! ' + name + (fit ? ': ' + fit + '.' : '.'), 5200); }
+    prevStatus[r.key] = r.status; });
+  petReady = true;
+  petBusy = !!(T.running || busyRow || Object.keys(petWaiting).length); petTick();
+}
+if($('#panel')) new MutationObserver(()=>document.body.classList.toggle('panelopen', $('#panel').classList.contains('open'))).observe($('#panel'), {attributes:true, attributeFilter:['class']});
+if(localStorage.getItem('pe-pet')==='hidden'){ pet.classList.add('hidden'); $('#petshow').hidden=false; }
+introUntil = Date.now() + 3800; petTick();
+setTimeout(()=>{ if(!pet.classList.contains('hidden')) say(sessionStorage.getItem('pe-hi') ? "Welcome back! I'll nap until there's work." : (window.PET_HELLO || "Hi, I'm Scout! Type a company in column A and I'll look into it. Hover to say hi, click me to ask about your sheet."), 5200); sessionStorage.setItem('pe-hi','1'); }, 500);
+"""
 
 CSS = """
 @font-face{font-family:Bricolage;src:url(/static/fonts/BricolageGrotesque-Bold.ttf) format("truetype");font-weight:700;font-display:swap}
@@ -224,23 +308,7 @@ body.panelopen .pet{right:462px}
 """
 
 JS = r"""
-// Formula helpers the basic engine gets wrong or lacks: plain functions on window are picked up by the grid.
-const flat = a => Array.isArray(a) ? a.flat(Infinity) : [a];
-function matches(v, crit){ const c = String(crit).trim(); const m = c.match(/^(<=|>=|<>|=|<|>)(.*)$/);
-  const op = m ? m[1] : '='; const rhs = m ? m[2] : c; const nv = parseFloat(v), nr = parseFloat(rhs);
-  const num = !isNaN(nv) && !isNaN(nr) && rhs.trim() !== '';
-  const a = num ? nv : String(v ?? '').trim().toLowerCase(), b = num ? nr : rhs.trim().toLowerCase();
-  return op==='='?a==b:op==='<>'?a!=b:op==='<'?a<b:op==='>'?a>b:op==='<='?a<=b:a>=b; }
-// The grid passes a range as separate values, so the criterion is found by position.
-window.COUNTIF = (...a) => { const crit = a.pop(); return a.map(flat).flat().filter(v => matches(v, crit)).length; };
-function splitIf(a){ a = a.map(flat).flat(); if(a.length >= 3 && a.length % 2 === 1){ const n = (a.length - 1) / 2; return [a.slice(0, n), a[n], a.slice(n + 1)]; }
-  const crit = a.pop(); return [a, crit, a]; }
-window.SUMIF = (...a) => { const [r, crit, s] = splitIf(a); return r.reduce((t, v, i) => t + (matches(v, crit) ? (parseFloat(s[i]) || 0) : 0), 0); };
-window.AVERAGEIF = (...a) => { const [r, crit, s] = splitIf(a); let n = 0, t = 0;
-  r.forEach((v, i) => { if(matches(v, crit)){ const f = parseFloat(s[i]); if(!isNaN(f)){ n++; t += f; } } }); return n ? t / n : 0; };
-window.COUNTA = (...args) => args.map(flat).flat().filter(v => String(v ?? '').trim() !== '').length;
-const $ = s => document.querySelector(s);
-const root = document.documentElement;
+__BASE_JS__
 const T = {headers: [], rows: [], agent: [], input: [], custom: [], running: false};
 let grid = null, applying = false, sel = null, pollTimer = null, lastKey = '';
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),3200);}
@@ -345,54 +413,20 @@ $('#imgfile').addEventListener('change', async e => { const f = e.target.files[0
   toast('Reading the image…'); try{ const r = await fetch('/api/upload',{method:'POST',body:fd}); const j = await r.json();
   if(!r.ok) throw new Error(j.detail||'failed'); toast(j.added ? 'Found '+j.added+' compan'+(j.added===1?'y':'ies')+'. The agent is filling the rows.' : 'No companies found in that image.');
   await load(); apply(); watchSoon(); }catch(err){ toast('Could not read the image: '+err.message); } e.target.value=''; });
-const pet = $('#pet'), fig = $('#petfig'); let sayTimer, prevStatus = {}, petBusy = false, petReady = false, petWaiting = {};
-let curPose = '', introUntil = 0, tempPose = '', tempUntil = 0, hovering = false, asking = false;
-function say(text, ms=4200){ const b=$('#say'); if(!$('#chat').hidden) return; b.textContent=text; b.hidden=false; clearTimeout(sayTimer); sayTimer=setTimeout(()=>b.hidden=true, ms); }
-function wantedPose(){ const now = Date.now();
-  if(now < introUntil) return 'wave';
-  if(tempPose && now < tempUntil) return tempPose;
-  if(asking) return 'read';
-  if(hovering) return 'heart';
-  if(petBusy) return 'search';
-  if(!$('#chat').hidden) return 'idle';
-  return 'sleep'; }
-function setPose(p){ if(p===curPose) return; curPose = p; fig.dataset.p = p;
-  document.querySelectorAll('.petfig .pose').forEach(el => el.classList.toggle('on', el.classList.contains('p-'+p))); }
-function petTick(){ setPose(wantedPose()); }
-setInterval(petTick, 250);
-function flash(p, ms){ tempPose = p; tempUntil = Date.now() + ms; petTick(); }
-function boop(){ fig.classList.remove('boop'); void fig.offsetWidth; fig.classList.add('boop'); setTimeout(()=>fig.classList.remove('boop'), 520); }
-fig.addEventListener('mouseenter', ()=>{ hovering = true; petTick(); });
-fig.addEventListener('mouseleave', ()=>{ hovering = false; petTick(); });
-function petClick(){ boop(); const c=$('#chat'); c.hidden=!c.hidden; $('#say').hidden=true; if(!c.hidden) setTimeout(()=>$('#askin').focus(), 50); petTick(); }
-function chatClose(){ $('#chat').hidden=true; petTick(); }
-function petHide(){ pet.classList.add('hidden'); $('#petshow').hidden=false; localStorage.setItem('pe-pet','hidden'); }
-function petShow(){ pet.classList.remove('hidden'); $('#petshow').hidden=true; localStorage.removeItem('pe-pet'); introUntil = Date.now() + 2600; petTick(); say("I'm back. Hover to say hi, click to ask me something."); }
-function addMsg(text, who){ const d=document.createElement('div'); d.className='m '+who; d.textContent=text; $('#chatlog').appendChild(d); $('#chatlog').scrollTop=1e6; return d; }
-async function askScout(q){ q=(q||'').trim(); if(!q) return; $('#chat').hidden=false; $('#askin').value=''; addMsg(q,'me');
-  if(/^(thanks?|thank you|thx|ty|love (it|you)|you'?re (the )?best|good (boy|job))\b/i.test(q)){ flash('heart', 2600); addMsg('Happy to help!', 'him'); return; }
-  const t=addMsg('Scout is reading…','him typing'); asking = true; petTick();
-  try{ const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})}); const j=await r.json();
-    t.classList.remove('typing'); t.textContent = r.ok ? j.answer : (j.detail||'I could not answer that just now.'); }
-  catch(e){ t.classList.remove('typing'); t.textContent='I could not reach the sheet just now.'; }
-  finally{ asking = false; flash('read', 2400); $('#chatlog').scrollTop=1e6; } }
-function petExpect(y){ const ci = T.headers.findIndex(h=>h.trim().toLowerCase()==='company'); const name = (grid && grid.getValueFromCoords(ci<0?0:ci, y)) || 'this company';
-  petWaiting[String(name).trim().toLowerCase()] = true; petBusy = true; petTick(); say("Got it. I'll look into " + name + '…', 4200); }
-function petWatch(){
-  const ci = T.headers.findIndex(h=>h.trim().toLowerCase()==='company'), fi = T.headers.findIndex(h=>h.trim().toLowerCase()==='fit');
-  const busyRow = T.rows.find(r=>r.status==='processing');
-  T.rows.forEach(r => { if(!r.key) return; const was = prevStatus[r.key], name = (r.cells[ci]||'').trim();
-    if(petReady && r.status==='processing' && was!=='processing' && !petWaiting[name.toLowerCase()]) say('Looking into ' + (name||'this company') + '…', 3800);
-    if(petReady && r.status==='done' && was!=='done'){ delete petWaiting[name.toLowerCase()]; const fit = fi>=0 ? r.cells[fi] : '';
-      flash('cheer', 2300); say('Done! ' + name + (fit ? ': ' + fit + '.' : '.'), 5200); }
-    prevStatus[r.key] = r.status; });
-  petReady = true;
-  petBusy = !!(T.running || busyRow || Object.keys(petWaiting).length); petTick();
-}
-new MutationObserver(()=>document.body.classList.toggle('panelopen', $('#panel').classList.contains('open'))).observe($('#panel'), {attributes:true, attributeFilter:['class']});
-if(localStorage.getItem('pe-pet')==='hidden'){ pet.classList.add('hidden'); $('#petshow').hidden=false; }
-introUntil = Date.now() + 3800; petTick();
-setTimeout(()=>{ if(!pet.classList.contains('hidden')) say(sessionStorage.getItem('pe-hi') ? "Welcome back! I'll nap until there's work." : "Hi, I'm Scout! Type a company in column A and I'll look into it. Hover to say hi, click me to ask about your sheet.", 5200); sessionStorage.setItem('pe-hi','1'); }, 500);
+__PET_JS__
+__FILES_JS__
+function fileSave(){ closeMenu(); toast('Everything on this sheet saves to the Google Sheet as you type.'); }
+function fileCsv(){ closeMenu(); if(!grid) return; downloadCsv(gridValues(grid, T.headers), 'Companies'); }
+let MAIN_SHEETS = [];
+async function loadTabs(){ try{ const f = await api('/api/files/main'); MAIN_SHEETS = f.sheets || []; const box = $('#xtabs'); box.innerHTML = '';
+  MAIN_SHEETS.forEach((sh, i) => { const a = document.createElement('a'); a.href = '/file/main?s=' + i; a.textContent = sh.name; box.append(a); }); }catch(e){} }
+async function addMainSheet(){ try{ if(MAIN_SHEETS.length >= 20){ toast('A file can have up to 20 sheets'); return; }
+  const names = new Set(MAIN_SHEETS.map(s => s.name.toLowerCase())); let n = MAIN_SHEETS.length + 2; while(names.has('sheet' + n)) n++;
+  const sheets = MAIN_SHEETS.concat([{name: 'Sheet' + n, cells: [], widths: []}]);
+  await api('/api/files/main', {method: 'PUT', body: JSON.stringify({sheets})}); location.href = '/file/main?s=' + (sheets.length - 1); }
+  catch(e){ toast('Could not add a sheet: ' + e.message); } }
+loadTabs();
+
 function setState(){ const busy = T.running || T.rows.some(r=>r.status==='processing'); petWatch();
   $('#state').innerHTML = busy ? '<img class="mini sp" src="/static/scout-dark.png" alt=""><img class="mini se" src="/static/scout-light.png" alt="">Scout is looking into it…' : '<span class="dot"></span>Synced with the Google Sheet';
   $('#st-rows').textContent = T.rows.filter(r=>r.key).length; }
@@ -405,6 +439,9 @@ window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz =
 """
 
 
+JS = JS.replace("__BASE_JS__", BASE_JS).replace("__PET_JS__", PET_JS).replace("__FILES_JS__", FILES_JS)
+
+
 def render_workbook(sheet_url: str | None, settings) -> str:
     sheet = (f'<a class="link" href="{escape(sheet_url)}" target="_blank" rel="noopener">Open the Google Sheet{ICONS["out"]}</a>'
              if sheet_url else "")
@@ -413,13 +450,13 @@ def render_workbook(sheet_url: str | None, settings) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>PastelElectric · the agent spreadsheet</title>
 <link rel="icon" href="data:image/svg+xml,{icon}">
 <link rel="stylesheet" href="/static/vendor/jsuites.css"><link rel="stylesheet" href="/static/vendor/jspreadsheet.css">
-<style>{CSS}</style>
+<style>{CSS}{FILES_CSS}</style>
 <script>(function(){{var t=localStorage.getItem('pe-theme');if(t)document.documentElement.dataset.theme=t;}})();</script>
 </head><body><div class="app">
 <header class="title"><a class="brand" href="/">{MARK}<b><i class="w1">Pastel</i><i class="w2">Electric</i></b></a>
 <span class="tag">The spreadsheet that fills itself in</span><span class="spacer"></span>{sheet}
 <div class="theme" role="group" aria-label="Theme"><button data-t="pastel" onclick="setTheme('pastel')">Pastel</button><button data-t="electric" onclick="setTheme('electric')">Electric</button></div></header>
-<div class="ribbon" role="toolbar">
+<div class="ribbon" role="toolbar">{file_menu("companies")}<span class="sep"></span>
 <button class="rb primary" onclick="runNow(this)">{ICONS["run"]}<span>Run agent</span></button>
 <button class="rb" onclick="refillRow()">{ICONS["refill"]}<span>Fill this row again</span></button>
 <span class="sep"></span>
@@ -432,7 +469,7 @@ def render_workbook(sheet_url: str | None, settings) -> str:
 <input id="fxin" placeholder="Type a company in column A, or a formula like =AVERAGE(E1:E5), then press Enter" aria-label="Cell contents"></div>
 <div class="main"><div class="gridwrap"><div id="grid"></div></div>
 <aside class="panel" id="panel" aria-label="Case file"><button class="x" onclick="closePanel()" aria-label="Close">×</button><div id="panel-body"></div></aside></div>
-<nav class="bottom"><a class="on" href="/">Companies</a><a href="/runs">Runs</a>
+<nav class="bottom"><div class="tabs" id="tabs"><a class="on" href="/">Companies</a><a href="/runs">Runs</a><span id="xtabs" style="display:contents"></span><button class="addtab" onclick="addMainSheet()" title="Add a sheet" aria-label="Add a sheet">+</button></div>
 <span class="stats"><span>Companies <b id="st-rows">0</b></span><span>Count <b id="st-count">–</b></span><span>Sum <b id="st-sum">–</b></span><span class="avg">Average <b id="st-avg">–</b></span></span><button class="petshow" id="petshow" hidden onclick="petShow()">Show Scout</button></nav></div>
 <template id="hello"><div class="hello"><img class="scout sp" src="/static/scout-dark.png" alt="Scout, a little ferret detective with a magnifying glass"><img class="scout se" src="/static/scout-light.png" alt="Scout, a little ferret detective with a magnifying glass">
 <h3>Type a company to begin</h3><p>Write a company name in column A. The agent reads its website in a real browser, checks three
@@ -441,15 +478,10 @@ other sources and fills in the rest of the row. Add your own columns, like Found
 <form onsubmit="event.preventDefault();addColumn($('#colname').value)"><input id="colname" maxlength="60" placeholder="Column name">
 <div class="chips"><button type="button" onclick="addColumn('Founded')">Founded</button><button type="button" onclick="addColumn('Headquarters')">Headquarters</button><button type="button" onclick="addColumn('Industry')">Industry</button><button type="button" onclick="addColumn('CEO')">CEO</button></div>
 <div class="row"><button type="button" class="rb" onclick="$('#coldlg').close()">Cancel</button><button class="rb primary" type="submit">Add column</button></div></form></dialog>
-<div class="pet" id="pet">
-<div class="chat" id="chat" hidden role="dialog" aria-label="Ask Scout"><div class="ch"><span>Ask Scout</span><button onclick="petHide()" title="Hide Scout" aria-label="Hide Scout">–</button><button onclick="chatClose()" aria-label="Close">×</button></div>
-<div class="log" id="chatlog"><div class="m him">Hi, I'm Scout. Ask me anything about your sheet.</div></div>
-<div class="chips"><button onclick="askScout('Which companies are a strong fit?')">Strong fits?</button><button onclick="askScout('What is the average confidence?')">Average confidence</button><button onclick="askScout('What should I ask each company next?')">What to ask next</button></div>
-<form onsubmit="event.preventDefault();askScout($('#askin').value)"><input id="askin" maxlength="400" placeholder="Ask about your companies" autocomplete="off"><button>Ask</button></form></div>
-<div class="say" id="say" hidden></div>
-<button class="petfig" id="petfig" data-p="" onclick="petClick()" aria-label="Scout, click to ask a question"><span class="set sp"><span class="pose p-idle"><span class="tail"><img src="/static/scout/dark-idle-tail.png" alt=""></span><img src="/static/scout/dark-idle-body.png" alt=""></span><span class="pose p-wave"><img src="/static/scout/dark-wave.png" alt=""></span><span class="pose p-heart"><img src="/static/scout/dark-heart.png" alt=""></span><span class="pose p-read"><img src="/static/scout/dark-read.png" alt=""></span><span class="pose p-sleep"><img src="/static/scout/dark-sleep.png" alt=""></span><span class="pose p-search"><img src="/static/scout/dark-search.png" alt=""></span><span class="pose p-cheer"><img src="/static/scout/dark-cheer.png" alt=""></span></span><span class="set se"><span class="pose p-idle"><span class="tail"><img src="/static/scout/light-idle-tail.png" alt=""></span><img src="/static/scout/light-idle-body.png" alt=""></span><span class="pose p-wave"><img src="/static/scout/light-wave.png" alt=""></span><span class="pose p-heart"><img src="/static/scout/light-heart.png" alt=""></span><span class="pose p-read"><img src="/static/scout/light-read.png" alt=""></span><span class="pose p-sleep"><img src="/static/scout/light-sleep.png" alt=""></span><span class="pose p-search"><img src="/static/scout/light-search.png" alt=""></span><span class="pose p-cheer"><img src="/static/scout/light-cheer.png" alt=""></span></span><i class="zz">z</i><i class="zz b">z</i></button>
-</div>
+{OPEN_DIALOG}
+{PET_HTML}
 <div class="toast" id="toast" role="status"></div>
 <script src="/static/vendor/jsuites.js"></script><script src="/static/vendor/jspreadsheet.js"></script>
-<script>{JS}
+<script>window.FILE_ID = 'main';
+{JS}
 setTheme(root.dataset.theme || 'pastel');</script></body></html>"""

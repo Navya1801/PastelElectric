@@ -100,6 +100,18 @@ class Run(Base):
     summary = Column(JSON)
 
 
+class Workbook(Base):
+    """A spreadsheet file made in the app, like a Google Sheets file. kind 'main' holds the extra
+    sheets of the agent's Company research file; kind 'file' is a file someone made."""
+    __tablename__ = "workbooks"
+    id = Column(String(24), primary_key=True)
+    kind = Column(String(10), default="file")
+    name = Column(String(120), nullable=False)
+    sheets = Column(JSON)   # [{"name": str, "cells": [[str]], "widths": [int]}]
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
 _engines: dict[str, object] = {}
 
 
