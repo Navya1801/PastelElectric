@@ -94,3 +94,19 @@ def test_templates_and_home(tmp_path, monkeypatch):
     assert f["name"] == "Monthly budget" and f["sheets"][0]["cells"][0][0] == "Category"
     assert c.post("/api/files", json={"template": "nope"}).status_code == 400
     assert "Good" in c.get("/").text or "greet" in c.get("/").text
+
+
+def test_notebook_given_to_an_account_is_theirs(tmp_path, monkeypatch):
+    c = make_client(tmp_path, monkeypatch, email=None)
+    m = c.app_module
+    me = another(c, "me@example.com")
+    from app.db import User, Workbook
+    with m.Session() as s:
+        uid = s.query(User).filter_by(email="me@example.com").one().id
+        wb = s.get(Workbook, "main") or Workbook(id="main", kind="main", name="Company research", sheets=[])
+        wb.owner = uid
+        s.merge(wb)
+        s.commit()
+    assert me.get("/api/table").json()["notebook"] == "main"
+    other = another(c, "other@example.com")
+    assert other.get("/api/table?nb=main").status_code == 404

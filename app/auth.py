@@ -52,8 +52,12 @@ def check_password(pw: str, stored: str) -> bool:
 
 
 def owner_id(s) -> int | None:
-    """The account that owns the Google Sheet notebook and the files made before there were accounts:
-    only the one whose email is OWNER_EMAIL. With OWNER_EMAIL unset, nobody can claim them."""
+    """The account that owns the Google Sheet notebook: the one it was given to, or else the one whose
+    email is OWNER_EMAIL. With neither, nobody can claim it."""
+    from app.db import Workbook
+    wb = s.get(Workbook, "main")
+    if wb is not None and wb.owner:
+        return wb.owner
     email = _cfg["settings"].owner_email
     return s.scalar(select(User.id).where(User.email == email)) if email else None
 
