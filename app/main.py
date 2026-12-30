@@ -1,63 +1,124 @@
 """Web app: a small dashboard, a JSON API, and the scheduler that keeps the pipeline running."""
 from __future__ import annotations
 
-import html
 import logging
 import threading
 import time
 from contextlib import asynccontextmanager
+from html import escape as html_escape
 from pathlib import Path
+from urllib.parse import quote
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import desc, select
 
 import app.judge as judge_mod
+from app import auth
 from app import files as files_mod
 from app.ask import answer as scout_answer
 from app.config import get_settings
-from app.db import Company, Run, clear_interrupted, company_key, session_factory
+from app.db import Company, Run, Workbook, clear_interrupted, company_key, session_factory
 from app.pipeline import FIT_LABELS, run_once
-from app.sheets import HEADERS, INPUT_COLS, OUTPUT_COLS, custom_columns, open_sheet, shift_formula_rows
+from app.sheets import (
+    HEADERS,
+    INPUT_COLS,
+    OUTPUT_COLS,
+    NotebookSheet,
+    custom_columns,
+    open_sheet,
+    shift_formula_rows,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
 settings = get_settings()
 Session = session_factory(settings.database_url)
-_last_public_trigger = {"t": 0.0}
+_last_public_trigger: dict[str, float] = {}
 COOLDOWN_SECONDS = 60
 
 
-_debounce: dict = {"timer": None}
+_debounce: dict = {}
 
 
-def _run_soon(trigger: str, delay: float = 6.0) -> None:
+def sheet_for(nb_id: str):
+    """The owner's notebook is the Google Sheet; every other notebook keeps its table in the database."""
+    return open_sheet(settings) if nb_id == files_mod.MAIN_ID else NotebookSheet(Session, nb_id)
+
+
+def _run_soon(trigger: str, nb_id: str = "main", delay: float = 6.0) -> None:
     """Typing fires many saves; wait until the person pauses (so the website typed after the name is used)."""
-    if _debounce["timer"]:
-        _debounce["timer"].cancel()
-    t = threading.Timer(delay, lambda: _run_in_background(trigger))
+    if _debounce.get(nb_id):
+        _debounce[nb_id].cancel()
+    t = threading.Timer(delay, lambda: _run_in_background(trigger, nb_id=nb_id))
     t.daemon = True
-    _debounce["timer"] = t
+    _debounce[nb_id] = t
     t.start()
 
 
-def _run_in_background(trigger: str, force: list[str] | None = None) -> None:
+def _run_in_background(trigger: str, force: list[str] | None = None, nb_id: str = "main") -> None:
     def go():
         # If another run is going, wait for it and then run, so a row added mid-run is not left for later.
-        for _ in range(60):
+        for _ in range(120):
             try:
-                out = run_once(settings, trigger=trigger, force=force)
+                out = run_once(settings, trigger=trigger, force=force, sheet=sheet_for(nb_id), owner=nb_id)
             except Exception:
                 log.exception("run crashed")
                 return
             if out.get("status") != "skipped":
                 log.info("run finished: %s", out)
+                _invalidate(nb_id)
                 return
             time.sleep(5)
     threading.Thread(target=go, daemon=True).start()
+
+
+SAMPLE = [("Razorpay", "razorpay.com", "Payments company in Bengaluru"),
+          ("Delhivery", "delhivery.com", "Logistics, lots of warehouse work"),
+          ("Freshworks", "freshworks.com", "SaaS for support teams")]
+
+
+def new_notebook(me) -> None:
+    """Every account gets its own Company research notebook. Accounts other than the owner start
+    with a few sample companies, so they can watch the agent fill the rows right away."""
+    nb_id = files_mod.own_notebook_id(me)
+    with Session() as s:
+        if s.get(Workbook, nb_id) is not None:
+            return
+        table = None if me.is_owner else [list(HEADERS)] + [[c, w, n] + [""] * (len(HEADERS) - 3) for c, w, n in SAMPLE]
+        s.add(Workbook(id=nb_id, kind="main", name=files_mod.MAIN_NAME, sheets=[], owner=me.id,
+                       link_access="restricted", agent_table=table))
+        s.commit()
+    if not me.is_owner:
+        _run_in_background("new-account", nb_id=nb_id)
+
+
+def _on_new_user(uid: int, is_owner: bool) -> None:
+    with Session() as s:
+        from app.db import User
+        u = s.get(User, uid)
+        new_notebook(auth.Me(u, is_owner))
+
+
+class NB:
+    def __init__(self, nb_id: str, role: str):
+        self.id, self.role = nb_id, role
+
+    @property
+    def sheet(self):
+        return sheet_for(self.id)
+
+
+def notebook(request: Request, need: str = "view") -> NB:
+    """The notebook a request is about (?nb=, or the signed-in account's own) and what it may do there."""
+    with Session() as s:
+        wb, role = files_mod.open_file(s, request, "main", need)
+        if wb.kind != "main":
+            raise HTTPException(404, "That isn't a Company research notebook")
+        return NB(wb.id, role)
 
 
 @asynccontextmanager
@@ -81,8 +142,49 @@ async def lifespan(app: FastAPI):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title="Scout: company intelligence agent", lifespan=lifespan)
-app.include_router(files_mod.setup(Session, lambda: get_table()))
+app = FastAPI(title="PastelElectric: company intelligence agent", lifespan=lifespan)
+app.include_router(auth.setup(Session, settings, _on_new_user))
+app.include_router(files_mod.setup(Session, lambda nb_id: table_for(nb_id), new_notebook))
+
+@app.exception_handler(HTTPException)
+async def page_errors(request: Request, exc: HTTPException):
+    """APIs get JSON. A page that needs sign-in goes to the sign-in page; any other page error gets a plain page."""
+    path = request.url.path
+    if path.startswith("/api/") or request.method != "GET":
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
+    if exc.status_code == 401:
+        nxt = path + ("?" + request.url.query if request.url.query else "")
+        return RedirectResponse("/login?next=" + quote(nxt, safe=""), status_code=303)
+    from app.workbook import CSS
+    msg = html_escape(str(exc.detail))
+    return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PastelElectric</title><style>{CSS} body{{overflow:auto}} .msg{{max-width:520px;margin:12vh auto;padding:0 20px}}
+.msg h1{{font:700 26px Bricolage,Instrument,sans-serif}} .msg a{{color:var(--brandpurple);font-weight:600}}</style>
+<script>(function(){{var t=localStorage.getItem('pe-theme');if(t)document.documentElement.dataset.theme=t;}})();</script></head>
+<body><div class="msg"><img src="/static/scout/dark-read.png" alt="" style="height:120px"><h1>Scout couldn't open this</h1><p>{msg}</p>
+<p><a href="/">Go to your home page</a></p></div></body></html>""", status_code=exc.status_code)
+
+
+# Pages and APIs need a signed-in account. A shared link (?nb= or /file/<id>) may be opened without one
+# when its owner chose "anyone with the link"; those routes check the file's access themselves.
+_OPEN_PATHS = ("/login", "/logout", "/api/auth/", "/static/", "/health", "/favicon")
+
+
+@app.middleware("http")
+async def need_sign_in(request: Request, call_next):
+    path = request.url.path
+    if path.startswith(_OPEN_PATHS):
+        return await call_next(request)
+    if path == "/api/run" and request.headers.get("authorization"):
+        return await call_next(request)            # the scheduled GitHub workflow, checked by its token
+    me = auth.current_user(request)
+    link = "nb" in request.query_params or path.startswith(("/file/", "/api/files/"))
+    if me is None and not link:
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "Sign in first"}, status_code=401)
+        nxt = path + ("?" + request.url.query if request.url.query else "")
+        return RedirectResponse("/login?next=" + quote(nxt, safe=""), status_code=303)
+    return await call_next(request)
 app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
 
 
@@ -114,22 +216,27 @@ def health():
                          "started_at": last.started_at.isoformat() + "Z"} if last else None}
 
 
+def _keys(nb_id: str) -> set[str]:
+    return {r["key"] for r in table_for(nb_id)["rows"] if r.get("key")}
+
+
 @app.get("/api/companies")
-def list_companies(fit: str | None = None):
+def list_companies(request: Request, fit: str | None = None):
+    nb = notebook(request)
+    keys = _keys(nb.id)
     with Session() as s:
-        cs = s.scalars(select(Company).order_by(desc(Company.updated_at))).all()
+        cs = s.scalars(select(Company).where(Company.key.in_(keys)).order_by(desc(Company.updated_at))).all() if keys else []
         rows = [_verdict_dict(c) for c in cs]
     if fit:
         rows = [r for r in rows if r.get("verdict", {}).get("fit") == fit]
     return rows
 
 
-@app.get("/api/companies/{name}")
-def get_company(name: str):
+def _company_detail(key: str) -> dict | None:
     with Session() as s:
-        c = s.scalar(select(Company).where(Company.key == company_key(name)))
+        c = s.scalar(select(Company).where(Company.key == key))
         if not c:
-            raise HTTPException(404, "not found; add it to the Sheet first")
+            return None
         out = _verdict_dict(c)
         out["signals"] = [{"source": x.source, "ok": bool(x.ok), "error": x.error, "data": x.data,
                            "fetched_at": x.fetched_at.isoformat() + "Z"} for x in c.signals]
@@ -138,10 +245,23 @@ def get_company(name: str):
     return out
 
 
+@app.get("/api/companies/{name}")
+def get_company(name: str, request: Request):
+    nb = notebook(request)
+    key = company_key(name)
+    out = _company_detail(key) if key in _keys(nb.id) else None
+    if not out:
+        raise HTTPException(404, "not found; add it to the notebook first")
+    return out
+
+
 @app.get("/api/runs")
-def list_runs(limit: int = 10):
+def list_runs(request: Request, limit: int = 10):
+    nb = notebook(request)
     with Session() as s:
-        runs = s.scalars(select(Run).order_by(desc(Run.id)).limit(min(limit, 50))).all()
+        q = select(Run).order_by(desc(Run.id)).limit(min(limit, 50))
+        q = q.where((Run.owner == nb.id) | Run.owner.is_(None)) if nb.id == files_mod.MAIN_ID else q.where(Run.owner == nb.id)
+        runs = s.scalars(q).all()
         return [{"id": r.id, "trigger": r.trigger, "status": r.status,
                  "started_at": r.started_at.isoformat() + "Z",
                  "finished_at": r.finished_at.isoformat() + "Z" if r.finished_at else None,
@@ -154,17 +274,20 @@ class RunRequest(BaseModel):
 
 
 @app.post("/api/run")
-def trigger_run(body: RunRequest | None = None, authorization: str | None = Header(default=None)):
-    """Start a run now. With the RUN_TOKEN it always starts; without it, at most once a minute,
-    so anyone trying the demo can press the button without being able to hammer the free tiers."""
+def trigger_run(request: Request, body: RunRequest | None = None, authorization: str | None = Header(default=None)):
+    """Start a run now. With the RUN_TOKEN (the scheduled GitHub workflow) it runs the Google Sheet notebook;
+    otherwise it runs the notebook the person can edit, at most once a minute per notebook."""
     authed = bool(settings.run_token) and authorization == f"Bearer {settings.run_token}"
+    if authorization and not authed:
+        raise HTTPException(401, "wrong run token")
+    nb_id = files_mod.MAIN_ID if authed else notebook(request, "edit").id
     now = time.time()
     if not authed:
-        if now - _last_public_trigger["t"] < COOLDOWN_SECONDS:
+        if now - _last_public_trigger.get(nb_id, 0.0) < COOLDOWN_SECONDS:
             raise HTTPException(429, "a run was started less than a minute ago; try again shortly")
-        _last_public_trigger["t"] = now
+        _last_public_trigger[nb_id] = now
     trig = (body.trigger if body and body.trigger and authed else None) or ("api-token" if authed else "api")
-    _run_in_background(trig, body.companies if body else None)
+    _run_in_background(trig, body.companies if body else None, nb_id=nb_id)
     return {"started": True, "trigger": trig, "check": "/api/runs"}
 
 
@@ -174,30 +297,25 @@ class AddRequest(BaseModel):
 
 
 @app.post("/api/add")
-def add_company(body: AddRequest):
+def add_company(body: AddRequest, request: Request):
+    nb = notebook(request, "edit")
     name = body.company.strip()
     if not name or len(name) > 120:
         raise HTTPException(400, "give a company name")
-    open_sheet(settings).add_company(name, (body.website or "").strip()[:300])
-    _run_in_background("added-row")
-    return {"added": name, "key": company_key(name), "note": "added to the Sheet; a run has started"}
+    try:
+        nb.sheet.add_company(name, (body.website or "").strip()[:300])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _invalidate(nb.id)
+    _run_in_background("added-row", nb_id=nb.id)
+    return {"added": name, "key": company_key(name), "note": "added to the notebook; a run has started"}
 
 
-@app.post("/add")
-async def add_form(request: Request):
-    form = await request.form()
-    name = str(form.get("company", "")).strip()
-    if name and len(name) <= 120:
-        open_sheet(settings).add_company(name, str(form.get("website", "")).strip()[:300])
-        _run_in_background("added-row")
-    return RedirectResponse("/?added=" + html.escape(name), status_code=303)
+_table_cache: dict = {}
 
 
-_table_cache: dict = {"t": 0.0, "data": None}
-
-
-def _invalidate():
-    _table_cache["t"] = 0.0
+def _invalidate(nb_id: str = "main"):
+    _table_cache.pop(nb_id, None)
 
 
 class AskRequest(BaseModel):
@@ -210,7 +328,7 @@ _ask_times: list[float] = []
 
 
 @app.post("/api/ask")
-def ask_scout(body: AskRequest):
+def ask_scout(body: AskRequest, request: Request):
     """Scout, the pet in the corner, answers questions about the sheet from the sheet."""
     q = (body.question or "").strip()
     if not q:
@@ -221,30 +339,41 @@ def ask_scout(body: AskRequest):
         raise HTTPException(429, "Scout needs a short break; try again in a minute")
     _ask_times.append(now)
     if body.file_id:
-        _, sheets = files_mod._all_sheets(body.file_id)
+        _, sheets = files_mod._all_sheets(request, body.file_id)
         cells = sheets[body.sheet]["cells"] if 0 <= body.sheet < len(sheets) else []
         headers = cells[0] if cells else []
         table = {"headers": headers, "rows": [{"cells": r} for r in cells[1:]]}
     else:
-        table = get_table()
+        table = table_for(notebook(request).id)
     text, source = scout_answer(q, table["headers"], table["rows"], settings)
     return {"answer": text, "source": source}
 
 
 @app.get("/api/table")
-def get_table():
-    """The Sheet as the page's grid shows it: headers, every row (row numbers kept), and the agent's status."""
+def get_table(request: Request):
+    """A notebook's Companies sheet as the page's grid shows it, with what the viewer may do."""
+    nb = notebook(request)
+    data = dict(table_for(nb.id))
+    data["access"], data["notebook"] = nb.role, nb.id
+    data["google_sheet"] = nb.id == files_mod.MAIN_ID
+    return data
+
+
+def table_for(nb_id: str) -> dict:
+    """The sheet's headers, every row (row numbers kept), and the agent's status."""
     now = time.time()
-    if _table_cache["data"] is not None and now - _table_cache["t"] < 2.5:
-        return _table_cache["data"]
-    values = open_sheet(settings).read_table(formulas=True)
+    hit = _table_cache.get(nb_id)
+    if hit and now - hit[0] < 2.5:
+        return hit[1]
+    values = sheet_for(nb_id).read_table(formulas=True)
     head = values[0] if values else list(HEADERS)
-    with Session() as s:
-        status = {c.key: c.status for c in s.scalars(select(Company)).all()}
     try:
         ci = [h.strip().lower() for h in head].index("company")
     except ValueError:
         ci = 0
+    names = [company_key(str(r[ci]).strip()) for r in values[1:] if ci < len(r) and str(r[ci]).strip()]
+    with Session() as s:
+        status = {c.key: c.status for c in s.scalars(select(Company).where(Company.key.in_(names))).all()} if names else {}
     rows = []
     for raw in values[1:]:
         cells = [shift_formula_rows(str(x), -1) if str(x).startswith("=") else str(x) for x in raw]
@@ -254,13 +383,12 @@ def get_table():
                      "key": company_key(name) if name else None})
     while rows and not any(c.strip() for c in rows[-1]["cells"]):
         rows.pop()
-    running = False
     with Session() as s:
-        last = s.scalar(select(Run).order_by(desc(Run.id)).limit(1))
+        last = s.scalar(select(Run).where(Run.owner == nb_id).order_by(desc(Run.id)).limit(1))
         running = bool(last and last.status == "running")
     data = {"headers": head, "rows": rows, "input_columns": INPUT_COLS, "agent_columns": OUTPUT_COLS,
             "custom_columns": custom_columns(head), "running": running}
-    _table_cache.update(t=now, data=data)
+    _table_cache[nb_id] = (now, data)
     return data
 
 
@@ -271,8 +399,9 @@ class CellRequest(BaseModel):
 
 
 @app.post("/api/cell")
-def set_cell(body: CellRequest):
-    """A person typed in a cell on the page. Their columns go to the Sheet; the agent's columns are read-only."""
+def set_cell(body: CellRequest, request: Request):
+    """A person typed in a cell on the page. Their columns go to the sheet; the agent's columns are read-only."""
+    nb = notebook(request, "edit")
     col = body.column.strip()
     if col.lower() in {c.lower() for c in OUTPUT_COLS}:
         raise HTTPException(400, "this column is filled by the agent")
@@ -281,11 +410,14 @@ def set_cell(body: CellRequest):
     value = body.value[:2000]
     if value.startswith("="):
         value = shift_formula_rows(value, 1)
-    open_sheet(settings).write(body.row + 2, {col: value})
-    _invalidate()
+    try:
+        nb.sheet.write(body.row + 2, {col: value})
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _invalidate(nb.id)
     started = False
     if col.lower() in {c.lower() for c in INPUT_COLS} and value.strip():
-        _run_soon("typed-row")
+        _run_soon("typed-row", nb.id)
         started = True
     return {"saved": True, "sheet_row": body.row + 2, "run_started": started}
 
@@ -295,70 +427,90 @@ class ColumnRequest(BaseModel):
 
 
 @app.post("/api/columns")
-def add_column(body: ColumnRequest):
+def add_column(body: ColumnRequest, request: Request):
     """Add a column; the agent fills it for every company from the column's name."""
+    nb = notebook(request, "edit")
     name = " ".join(body.name.split())[:60]
     if not name:
         raise HTTPException(400, "give the column a name")
-    open_sheet(settings).add_column(name)
-    _invalidate()
-    _run_in_background("new-column")
+    nb.sheet.add_column(name)
+    _invalidate(nb.id)
+    _run_in_background("new-column", nb_id=nb.id)
     return {"added": name, "run_started": True}
 
 
 @app.post("/api/upload")
-async def upload_image(file: UploadFile = File(...)):
+async def upload_image(request: Request, file: UploadFile = File(...)):
     """Upload a photo or screenshot; Gemini reads the companies in it into new rows, then the agent fills the rest."""
     from app.judge import extract_rows_from_image
+    nb = notebook(request, "edit")
     if file.content_type not in ("image/png", "image/jpeg", "image/webp", "image/heic"):
         raise HTTPException(400, "upload a PNG, JPG or WebP image")
     data = await file.read()
     if len(data) > 6 * 1024 * 1024:
         raise HTTPException(400, "image is over 6 MB")
-    sheet = open_sheet(settings)
+    sheet = nb.sheet
     head = sheet.read_table()[0]
     columns = INPUT_COLS + custom_columns(head)
     try:
         rows = extract_rows_from_image(data, file.content_type, columns, settings)
     except Exception as exc:
         raise HTTPException(502, f"could not read the image: {str(exc)[:200]}") from exc
+    added = []
     for r in rows:
-        sheet.add_company(r.get("Company", ""), r.get("Website", ""), r.get("Notes", ""),
-                          {k: v for k, v in r.items() if k not in INPUT_COLS and v})
-    _invalidate()
-    if rows:
-        _run_in_background("image-upload")
-    return {"added": len(rows), "companies": [r.get("Company") for r in rows]}
+        try:
+            sheet.add_company(r.get("Company", ""), r.get("Website", ""), r.get("Notes", ""),
+                              {k: v for k, v in r.items() if k not in INPUT_COLS and v})
+            added.append(r.get("Company"))
+        except ValueError:
+            break
+    _invalidate(nb.id)
+    if added:
+        _run_in_background("image-upload", nb_id=nb.id)
+    return {"added": len(added), "companies": added}
 
 
 @app.get("/api/panel/{key}", response_class=HTMLResponse)
-def panel(key: str):
+def panel(key: str, request: Request):
     from app.dashboard import _detail
+    nb = notebook(request)
+    if key not in _keys(nb.id):
+        return HTMLResponse('<p class="why">This company isn\'t in this notebook.</p>')
     with Session() as s:
         c = s.scalar(select(Company).where(Company.key == key))
         if not c:
             return HTMLResponse('<p class="why">This company hasn\'t been looked at yet.</p>')
         row = _verdict_dict(c)
-    return HTMLResponse(_detail(row, get_company(key)))
+    return HTMLResponse(_detail(row, _company_detail(key)))
 
 
 @app.get("/", response_class=HTMLResponse)
-def home():
+def home(request: Request):
+    if request.query_params:                      # old links like /?c=Razorpay open the Companies sheet
+        return RedirectResponse("/companies?" + str(request.query_params), status_code=307)
+    from app.home import render_home
+    return HTMLResponse(render_home(auth.current_user(request)))
+
+
+@app.get("/companies", response_class=HTMLResponse)
+def companies_page(request: Request):
     from app.workbook import render_workbook
+    nb = notebook(request)
     sheet_url = (f"https://docs.google.com/spreadsheets/d/{settings.sheet_id}/edit"
-                 if settings.sheet_id else None)
+                 if settings.sheet_id and nb.id == files_mod.MAIN_ID and nb.role == "owner" else None)
     return render_workbook(sheet_url, settings)
 
 
 @app.get("/file/{fid}", response_class=HTMLResponse)
-def file_page(fid: str):
+def file_page(fid: str, request: Request):
     from app.book import render_book
     with Session() as s:
-        files_mod._get(s, fid)       # 404 for a file that doesn't exist
+        files_mod.open_file(s, request, fid)       # 404 or sign-in for a file this person can't open
     return HTMLResponse(render_book(fid))
 
 
 @app.get("/runs", response_class=HTMLResponse)
-def runs_page():
+def runs_page(request: Request):
     from app.book import render_runs
+    notebook(request)
     return HTMLResponse(render_runs())

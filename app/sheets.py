@@ -202,6 +202,35 @@ class CsvSheet:
         return row_number
 
 
+class NotebookSheet(CsvSheet):
+    """A notebook's own Companies table, kept in the database: same interface as the Google Sheet."""
+
+    MAX_ROWS = 26          # header + 25 companies, so one account can't use up the free tiers
+    _locks: dict = {}
+
+    def __init__(self, session_factory, notebook_id: str):
+        self.Session, self.id = session_factory, notebook_id
+        self.lock = self._locks.setdefault(notebook_id, threading.Lock())
+
+    def _load(self) -> list[list[str]]:
+        from app.db import Workbook
+        with self.Session() as s:
+            wb = s.get(Workbook, self.id)
+            data = (wb.agent_table if wb else None) or [list(HEADERS)]
+            return [list(r) for r in data]
+
+    def _save(self, values: list[list[str]]) -> None:
+        from app.db import Workbook
+        if len(values) > self.MAX_ROWS and any(str(v).strip() for r in values[self.MAX_ROWS:] for v in r):
+            raise ValueError(f"a notebook holds up to {self.MAX_ROWS - 1} companies")
+        with self.Session() as s:
+            wb = s.get(Workbook, self.id)
+            if wb is None:
+                raise ValueError("this notebook doesn't exist any more")
+            wb.agent_table = [list(r) for r in values[:self.MAX_ROWS]]
+            s.commit()
+
+
 def open_sheet(settings):
     if settings.sheet_id and settings.google_credentials:
         return GoogleSheet(settings.sheet_id, settings.sheet_tab, settings.google_credentials)

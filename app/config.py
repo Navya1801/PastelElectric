@@ -46,6 +46,8 @@ class Settings:
     browser_path: str = field(default_factory=lambda: _env("BROWSER_EXECUTABLE"))
     signal_timeout: float = field(default_factory=lambda: float(_env("SIGNAL_TIMEOUT_SECONDS", "45") or 45))
     max_companies_per_run: int = field(default_factory=lambda: int(_env("MAX_COMPANIES_PER_RUN", "15") or 15))
+    # The account that owns the Google Sheet notebook. Empty: no account owns it (it stays safe).
+    owner_email: str = field(default_factory=lambda: _env("OWNER_EMAIL").lower())
     fit_definition: str = field(default_factory=lambda: _env("FIT_DEFINITION", DEFAULT_FIT) or DEFAULT_FIT)
 
 

@@ -123,10 +123,11 @@ def process_company(row: SheetRow, settings: Settings, Session, sheet, reason: s
             "signals_ok": f"{ok}/{len(signals)}", "judge": judge_name}
 
 
-def run_once(settings: Settings, trigger: str = "cli", force: list[str] | None = None, sheet=None) -> dict:
+def run_once(settings: Settings, trigger: str = "cli", force: list[str] | None = None, sheet=None,
+             owner: str = "main") -> dict:
     Session = session_factory(settings.database_url)
     with Session() as s:
-        run = start_run(s, trigger)
+        run = start_run(s, trigger, owner=owner)
         if run is None:
             return {"status": "skipped", "reason": "another run is in progress"}
         run_id = run.id

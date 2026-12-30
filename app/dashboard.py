@@ -162,7 +162,7 @@ if(addf){addf.addEventListener('submit',async ev=>{ev.preventDefault();
   document.querySelectorAll('tr.on').forEach(x=>{if(x!==tr)x.classList.remove('on')});
   const fx=document.querySelector('.fx .val');if(fx)fx.textContent='Scout is looking into '+company+': reading its website and checking three other sources…';
   name.value='';site.value='';btn.disabled=false;name.focus();
-  const poll=async()=>{try{const c=await fetch('/api/companies/'+encodeURIComponent(j.key));if(c.ok){const d=await c.json();if(d.verdict){location.href='/?c='+encodeURIComponent(j.key);return;}}}catch(e){}setTimeout(poll,3000);};
+  const poll=async()=>{try{const c=await fetch('/api/companies/'+encodeURIComponent(j.key));if(c.ok){const d=await c.json();if(d.verdict){location.href='/companies?c='+encodeURIComponent(j.key);return;}}}catch(e){}setTimeout(poll,3000);};
   setTimeout(poll,3000);
  }catch(e){btn.disabled=false;alert('Could not add: '+e.message);}});}
 """

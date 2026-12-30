@@ -2,23 +2,48 @@ import importlib
 
 from fastapi.testclient import TestClient
 
+OWNER = "owner@example.com"
 
-def make_client(tmp_path, monkeypatch):
+
+def make_client(tmp_path, monkeypatch, email: str | None = OWNER):
+    """A test client, signed up as the owner by default (email=None stays signed out)."""
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/api.db")
     monkeypatch.setenv("LOCAL_SHEET_CSV", str(tmp_path / "sheet.csv"))
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
     monkeypatch.setenv("RUN_TOKEN", "secret")
+    monkeypatch.setenv("OWNER_EMAIL", OWNER)
+    import app.auth as a
     import app.main as m
+    a._tries.clear()
     importlib.reload(m)
     monkeypatch.setattr(m, "_run_in_background", lambda *a, **k: None)
     monkeypatch.setattr(m, "_run_soon", lambda *a, **k: None)
-    return TestClient(m.app)
+    c = TestClient(m.app)
+    c.app_module = m
+    if email:
+        sign_up(c, email)
+    return c
+
+
+def sign_up(c, email: str, password: str = "correct horse 1"):
+    r = c.post("/api/auth/signup", json={"email": email, "password": password})
+    assert r.status_code == 200, r.text
+    return c
+
+
+def another(c, email: str):
+    """A second browser on the same app, signed up as someone else."""
+    other = TestClient(c.app_module.app)
+    other.app_module = c.app_module
+    return sign_up(other, email)
 
 
 def test_health_and_empty_dashboard(tmp_path, monkeypatch):
     c = make_client(tmp_path, monkeypatch)
     assert c.get("/health").json()["ok"] is True
     r = c.get("/")
+    assert r.status_code == 200 and "Blank workbook" in r.text and "Company research" in r.text   # the home page
+    r = c.get("/companies")
     assert r.status_code == 200 and "PastelElectric" in r.text and "jspreadsheet.js" in r.text
     assert c.get("/static/vendor/jspreadsheet.js").status_code == 200
     assert c.get("/runs").status_code == 200

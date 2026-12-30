@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from urllib.parse import quote
 
-from app.filesui import FILES_CSS, FILES_JS, OPEN_DIALOG, file_menu
+from app.filesui import ACCOUNT, FILES_CSS, FILES_JS, OPEN_DIALOG, SHARE_DIALOG, file_menu
 from app.workbook import BASE_JS, CSS, ICONS, MARK, PET_HTML, PET_JS
 
 BOOK_CSS = """
@@ -29,7 +29,7 @@ function setSaved(text, ok=true){ $('#state').innerHTML = '<span class="dot"' + 
 function capture(){ if(!grid || building) return; const sh = F.sheets[F.cur]; if(!sh) return;
   sh.cells = grid.getData().map(r => r.map(v => v == null ? '' : String(v)));
   const w = grid.getWidth(); sh.widths = Array.isArray(w) ? w.map(x => parseInt(x) || 110) : []; }
-function markDirty(){ if(building) return; dirty = true; setSaved('Saving…'); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 1200); }
+function markDirty(){ if(building || window.ROLE === 'view') return; dirty = true; setSaved('Saving…'); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 1200); }
 async function saveNow(){ clearTimeout(saveTimer); if(saving) await saving; if(!dirty) return;
   capture(); dirty = false; setSaved('Saving…');
   saving = (async () => { try{ await api('/api/files/' + encodeURIComponent(F.id), {method:'PUT', body: JSON.stringify({sheets: F.sheets})});
@@ -46,7 +46,8 @@ function build(){
   grid = jspreadsheet($('#grid'), {
     data: sh.cells.length ? sh.cells.map(r => r.slice()) : [[]], columns, minDimensions: [cols, Math.max(100, sh.cells.length + 30)],
     tableOverflow: true, tableWidth: '100%', tableHeight: ($('.gridwrap').clientHeight) + 'px', columnSorting: true, stripHTML: true,
-    allowInsertColumn: true, allowDeleteColumn: true, allowInsertRow: true, allowDeleteRow: true, allowRenameColumn: false, defaultColWidth: 110,
+    editable: window.ROLE !== 'view', allowInsertColumn: window.ROLE !== 'view', allowDeleteColumn: window.ROLE !== 'view', allowInsertRow: window.ROLE !== 'view',
+    allowDeleteRow: window.ROLE !== 'view', allowRenameColumn: false, defaultColWidth: 110, contextMenu: window.ROLE === 'view' ? () => false : undefined,
     onchange: markDirty, onpaste: markDirty, oninsertrow: markDirty, ondeleterow: markDirty, oninsertcolumn: markDirty, ondeletecolumn: markDirty,
     onresizecolumn: markDirty, onmoverow: markDirty, onmovecolumn: markDirty, onsort: markDirty, onundo: markDirty, onredo: markDirty,
     onselection: (inst, x1, y1, x2, y2) => onSelect(+x1, +y1, +x2, +y2),
@@ -67,7 +68,7 @@ $('#fxin').addEventListener('keydown', e => { if(e.key==='Enter' && sel){ grid.s
 
 function renderTabs(){
   const box = $('#tabs'); box.innerHTML = '';
-  if(F.kind === 'main'){ const a = document.createElement('a'); a.href = '/'; a.textContent = 'Companies'; const b = document.createElement('a'); b.href = '/runs'; b.textContent = 'Runs'; box.append(a, b); }
+  if(F.kind === 'main'){ const a = document.createElement('a'); a.href = withNb('/companies'); a.textContent = 'Companies'; const b = document.createElement('a'); b.href = withNb('/runs'); b.textContent = 'Runs'; box.append(a, b); }
   F.sheets.forEach((sh, i) => { const t = document.createElement('button'); t.className = 'tab' + (i === F.cur ? ' on' : ''); t.textContent = sh.name; t.title = 'Double-click to rename, right-click for more';
     t.onclick = () => switchSheet(i); t.ondblclick = () => renameTab(i, t); t.oncontextmenu = e => { e.preventDefault(); tabMenu(i, t, e); }; box.append(t); });
   const add = document.createElement('button'); add.className = 'addtab'; add.textContent = '+'; add.title = 'Add a sheet'; add.setAttribute('aria-label', 'Add a sheet'); add.onclick = addSheet; box.append(add);
@@ -92,7 +93,7 @@ function tabMenu(i, el, e){ const old = $('#tabmenu'); if(old) old.remove(); con
 function deleteSheet(i){ const sh = F.sheets[i]; capture(); const used = (sh.cells || []).some(r => r.some(v => String(v).trim()));
   if(used && !confirm('Delete the sheet "' + sh.name + '"? Its cells go with it.')) return;
   F.sheets.splice(i, 1); markDirty();
-  if(!F.sheets.length){ saveNow().then(() => location.href = '/'); return; }
+  if(!F.sheets.length){ saveNow().then(() => location.href = withNb('/companies')); return; }
   F.cur = Math.min(F.cur, F.sheets.length - 1); build(); }
 async function fileRename(){ closeMenu(); $('#fname').focus(); $('#fname').select(); }
 $('#fname').addEventListener('keydown', e => { if(e.key === 'Enter') e.target.blur(); if(e.key === 'Escape'){ e.target.value = F.name; e.target.blur(); } });
@@ -105,13 +106,14 @@ function fileCsv(){ closeMenu(); capture(); downloadCsv(gridValues(grid), F.name
 
 window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(()=>{ capture(); build(); }, 300); });
 (async () => {
-  try{ const f = await api('/api/files/' + encodeURIComponent(F.id)); F.kind = f.kind; F.name = f.name; F.sheets = f.sheets || []; }
+  try{ const f = await api('/api/files/' + encodeURIComponent(F.id)); F.kind = f.kind; F.name = f.name; F.sheets = f.sheets || [];
+    SHARE_ID = f.id; setRole(f.access, f.owner_email); }
   catch(e){ toast(e.message); return; }
   if(F.kind === 'file' && !F.sheets.length) F.sheets = [{name: 'Sheet1', cells: [], widths: []}];
   if(F.kind === 'main' && !F.sheets.length) F.sheets = [{name: 'Sheet2', cells: [], widths: []}];
   const want = parseInt(new URLSearchParams(location.search).get('s')); F.cur = (want >= 0 && want < F.sheets.length) ? want : 0;
-  $('#fname').value = F.name; $('#fname').readOnly = F.kind !== 'file'; document.title = F.name + ' · PastelElectric';
-  build(); setSaved('All changes saved');
+  $('#fname').value = F.name; $('#fname').readOnly = F.kind !== 'file' || window.ROLE === 'view'; document.title = F.name + ' · PastelElectric';
+  build(); setSaved(window.ROLE === 'view' ? 'View only' : 'All changes saved');
   if(new URLSearchParams(location.search).get('new')){ history.replaceState(null, '', location.pathname); $('#fname').focus(); $('#fname').select(); }
 })();
 """
@@ -129,7 +131,7 @@ def render_book(fid: str) -> str:
 </head><body><div class="app">
 <header class="title"><a class="brand" href="/">{MARK}<b><i class="w1">Pastel</i><i class="w2">Electric</i></b></a>
 <span class="tag">The spreadsheet that fills itself in</span><span class="spacer"></span>
-<div class="theme" role="group" aria-label="Theme"><button data-t="pastel" onclick="setTheme('pastel')">Pastel</button><button data-t="electric" onclick="setTheme('electric')">Electric</button></div></header>
+{ACCOUNT}<div class="theme" role="group" aria-label="Theme"><button data-t="pastel" onclick="setTheme('pastel')">Pastel</button><button data-t="electric" onclick="setTheme('electric')">Electric</button></div></header>
 <div class="ribbon" role="toolbar">{menu}
 <input class="fname" id="fname" aria-label="File name" maxlength="120" spellcheck="false">
 <span class="sep"></span>
@@ -141,6 +143,7 @@ def render_book(fid: str) -> str:
 <nav class="bottom"><div class="tabs" id="tabs"></div>
 <span class="stats"><span>Count <b id="st-count">–</b></span><span>Sum <b id="st-sum">–</b></span><span class="avg">Average <b id="st-avg">–</b></span></span><button class="petshow" id="petshow" hidden onclick="petShow()">Show Scout</button></nav></div>
 {OPEN_DIALOG}
+{SHARE_DIALOG}
 {PET_HTML}
 <div class="toast" id="toast" role="status"></div>
 <script src="/static/vendor/jsuites.js"></script><script src="/static/vendor/jspreadsheet.js"></script>
@@ -184,10 +187,11 @@ function fileSave(){ closeMenu(); toast('Runs are saved by the app as they happe
 function fileCsv(){ closeMenu(); downloadCsv([HEAD].concat(rowsFor(RUNS)), 'PastelElectric runs'); }
 let MAIN_SHEETS = [];
 async function loadTabs(){ try{ const f = await api('/api/files/main'); MAIN_SHEETS = f.sheets || []; const box = $('#xtabs'); box.innerHTML = '';
-  MAIN_SHEETS.forEach((sh, i) => { const a = document.createElement('a'); a.href = '/file/main?s=' + i; a.textContent = sh.name; box.append(a); }); }catch(e){} }
+  setRole(f.access, f.owner_email); SHARE_ID = f.id;
+  MAIN_SHEETS.forEach((sh, i) => { const a = document.createElement('a'); a.href = withNb('/file/main?s=' + i); a.textContent = sh.name; box.append(a); }); fixTabLinks(); }catch(e){} }
 async function addMainSheet(){ try{ const names = new Set(MAIN_SHEETS.map(s => s.name.toLowerCase())); let n = MAIN_SHEETS.length + 2; while(names.has('sheet' + n)) n++;
   const sheets = MAIN_SHEETS.concat([{name: 'Sheet' + n, cells: [], widths: []}]); await api('/api/files/main', {method: 'PUT', body: JSON.stringify({sheets})});
-  location.href = '/file/main?s=' + (sheets.length - 1); }catch(e){ toast('Could not add a sheet: ' + e.message); } }
+  location.href = withNb('/file/main?s=' + (sheets.length - 1)); }catch(e){ toast('Could not add a sheet: ' + e.message); } }
 window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(build, 300); });
 loadTabs(); loadRuns();
 """
@@ -205,15 +209,16 @@ def render_runs() -> str:
 </head><body><div class="app">
 <header class="title"><a class="brand" href="/">{MARK}<b><i class="w1">Pastel</i><i class="w2">Electric</i></b></a>
 <span class="tag">The spreadsheet that fills itself in</span><span class="spacer"></span>
-<div class="theme" role="group" aria-label="Theme"><button data-t="pastel" onclick="setTheme('pastel')">Pastel</button><button data-t="electric" onclick="setTheme('electric')">Electric</button></div></header>
+{ACCOUNT}<div class="theme" role="group" aria-label="Theme"><button data-t="pastel" onclick="setTheme('pastel')">Pastel</button><button data-t="electric" onclick="setTheme('electric')">Electric</button></div></header>
 <div class="ribbon" role="toolbar">{menu}<span class="sep"></span>
 <button class="rb primary" onclick="runNow(this)">{ICONS["run"]}<span>Run agent</span></button>
 <div class="state" id="state"><span class="dot"></span>Loading…</div></div>
 <div class="fx"><div class="ref" id="ref">A1</div><div class="fxl">fx</div><input id="fxin" readonly aria-label="Cell contents" placeholder="Every run of the agent, newest first"></div>
 <div class="main"><div class="gridwrap"><div id="grid"></div></div></div>
-<nav class="bottom"><div class="tabs" id="tabs"><a href="/">Companies</a><a class="on" href="/runs">Runs</a><span id="xtabs" style="display:contents"></span><button class="addtab" onclick="addMainSheet()" title="Add a sheet" aria-label="Add a sheet">+</button></div>
+<nav class="bottom"><div class="tabs" id="tabs"><a href="/companies">Companies</a><a class="on" href="/runs">Runs</a><span id="xtabs" style="display:contents"></span><button class="addtab" onclick="addMainSheet()" title="Add a sheet" aria-label="Add a sheet">+</button></div>
 <span class="stats"></span><button class="petshow" id="petshow" hidden onclick="petShow()">Show Scout</button></nav></div>
 {OPEN_DIALOG}
+{SHARE_DIALOG}
 {PET_HTML}
 <div class="toast" id="toast" role="status"></div>
 <script src="/static/vendor/jsuites.js"></script><script src="/static/vendor/jspreadsheet.js"></script>

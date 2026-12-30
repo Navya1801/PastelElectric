@@ -19,6 +19,8 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      - key: OWNER_EMAIL
+        sync: false
       - key: RUN_TOKEN
         generateValue: true
       - key: POLL_MINUTES

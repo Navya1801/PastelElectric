@@ -32,6 +32,8 @@ PastelElectric looks and works like a basic Excel sheet, with the agent built in
 - **Your own columns:** add a column like `Founded`, `Headquarters` or `CEO` and the agent fills it for every company from what the column is called.
 - **Images in, rows out:** upload a photo or screenshot of a list, a card or a slide, and Gemini reads it into rows under the columns you have.
 - **Files and sheets, like Google Sheets:** a File menu to make a new file, open saved ones, make a copy, rename and delete, with sheet tabs (+ to add, double-click to rename, right-click to duplicate or delete). Files save as you type and are kept in the database, so they are still there next time.
+- **A home page, like Excel's start screen:** a greeting, a New row (blank workbook, the company research notebook, and lead list, budget, trip and planner templates) and your recent files with search.
+- **Accounts and sharing, like Google Sheets:** everyone signs in with an email and password, and every file is private to its owner. Share a file or your notebook with someone's email as a Viewer or an Editor, or turn on "Anyone with the link". Each new account gets its own copy of the company research notebook with three sample companies to try the agent on.
 - **Download:** any file as Excel (.xlsx, formulas kept and worked out by Excel) or one sheet as CSV.
 - **Case file:** click any row to see the full reasoning, every piece of evidence and where it came from.
 - **Scout:** a small detective ferret who lives in the corner. He naps when nothing is happening, hugs a heart when you hover over him, searches with his magnifier while rows fill, cheers when one finishes, and reads his notes while answering questions. Click him to ask about your sheet ("which companies are a strong fit?", "what's the average confidence?"). He answers from the sheet only.
@@ -134,18 +136,24 @@ Without a Gemini key the agent still runs and marks rows as "basic checks only".
 1. **Google Sheet + service account.** In Google Cloud, create a project, enable the *Google Sheets API*, create a service account and download its JSON key. Make a Sheet with a tab called `Companies` and headers `Company | Website | Notes`, and share it with the service account's email as Editor.
 2. **Gemini key** from Google AI Studio (free). Optional: a Groq key as backup.
 3. **Neon** free Postgres: copy the connection string.
-4. **Render**: New → Blueprint (or Web Service, Docker) from this repo. Set `DATABASE_URL`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON` (paste the whole JSON), `GEMINI_API_KEY` and `RUN_TOKEN`.
+4. **Render**: New → Blueprint (or Web Service, Docker) from this repo. Set `DATABASE_URL`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON` (paste the whole JSON), `GEMINI_API_KEY`, `RUN_TOKEN` and `OWNER_EMAIL` (the email of the account that owns the Google Sheet notebook; only that account can open it until it is shared).
 5. **GitHub**: add the repository variable `APP_URL` (the Render URL) and the secret `RUN_TOKEN` (same value as on Render). The scheduled workflow then runs by itself.
 
 ## API
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/` | The PastelElectric spreadsheet |
+| GET | `/` | Home page: new file, templates, recent and shared files |
+| GET | `/login` | Sign in or create an account |
+| POST | `/api/auth/signup`, `/api/auth/login` | Create an account or sign in (`{"email": ..., "password": ...}`) |
+| GET | `/logout` | Sign out |
+| GET | `/companies` | The company research notebook (`?nb=<id>` for one shared with you) |
 | GET | `/runs` | Run history |
 | GET | `/health` | Status, scheduler, last run |
-| GET | `/api/files` | Saved files |
-| POST | `/api/files` | New file |
+| GET | `/api/files` | Your files |
+| GET | `/api/files-shared` | Files shared with you |
+| POST | `/api/files` | New file (`{"template": "monthly-budget"}` for a template) |
+| GET / POST | `/api/files/{id}/sharing` | Who has access, and share with an email as `view` or `edit`, or set link access |
 | GET / PUT / DELETE | `/api/files/{id}` | Open, save (name and sheets) or delete a file |
 | POST | `/api/files/{id}/copy` | Make a copy |
 | GET | `/api/files/{id}/export.xlsx` | Download as Excel |
@@ -177,7 +185,9 @@ app/
   ask.py          Scout's answers: Gemini over the sheet, with an offline fallback
   files.py        saved files and sheet tabs, Excel and CSV downloads
   book.py         a saved file's page
-  filesui.py      the File menu, Open dialog and tab styles both pages share
+  filesui.py      the File menu, Open and Share dialogs and tab styles the pages share
+  home.py         the home page
+  auth.py         accounts, sign-in sessions and the sign-in page
   dashboard.py    run history page and the case file panel
   static/         fonts, the open-source grid (Jspreadsheet CE, MIT) and Scout's poses
 tests/            pipeline, judge, signals (real browser on local pages), API

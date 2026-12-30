@@ -1,8 +1,10 @@
 """Files and sheets, like Google Sheets: make a new file, name it, add sheet tabs, open saved files,
-make a copy and download as Excel or CSV. Files are kept in the database, so they last across restarts.
+make a copy, share it, and download as Excel or CSV. Files live in the database and are private to
+the account that made them, unless that account shares them by email or by link.
 
-"main" is the Company research file: its first sheet is the agent's Companies sheet (the Google Sheet),
-and any sheets added next to it are kept here.
+Every account has one notebook (kind "main"): its first sheet is the agent's Companies sheet and
+any sheets added next to it are kept with it. The owner's notebook, id "main", is the Google Sheet one;
+everyone else's notebook keeps its Companies table in the database.
 """
 from __future__ import annotations
 
@@ -13,33 +15,39 @@ import secrets
 import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 
-from app.db import Workbook
+from app import auth
+from app.db import Share, User, Workbook
 
 MAIN_ID = "main"
 MAIN_NAME = "Company research"
-MAX_FILES = 300
+MAX_FILES = 300            # per account
 MAX_SHEETS = 20
 MAX_ROWS = 2000
 MAX_COLS = 60
 MAX_CELL = 5000
 MAX_BYTES = 2_000_000
-_created: list[float] = []
+MAX_SHARES = 30
+ROLES = {"view": 1, "edit": 2, "owner": 3}
+_created: dict[int, list[float]] = {}
 
 router = APIRouter()
-_session = None
-_companies_table = None
+_cfg: dict = {}
 
 
-def setup(session_factory, companies_table) -> APIRouter:
-    """companies_table() returns the Companies sheet as {headers, rows:[{cells}]}."""
-    global _session, _companies_table
-    _session, _companies_table = session_factory, companies_table
+def setup(session_factory, table_for, new_notebook) -> APIRouter:
+    """table_for(notebook_id) gives a notebook's Companies sheet as {headers, rows:[{cells}]};
+    new_notebook(user) makes an account's notebook the first time it is needed."""
+    _cfg.update(Session=session_factory, table_for=table_for, new_notebook=new_notebook)
     return router
+
+
+def own_notebook_id(me) -> str:
+    return MAIN_ID if me.is_owner else f"nb-{me.id}"
 
 
 def blank_sheet(name: str = "Sheet1") -> dict:
@@ -76,8 +84,10 @@ def clean_sheets(sheets: list) -> list[dict]:
     return out
 
 
-def _companies_sheet() -> dict:
-    t = _companies_table()
+
+
+def _companies_sheet(nb_id: str) -> dict:
+    t = _cfg["table_for"](nb_id)
     return {"name": "Companies", "cells": [list(t["headers"])] + [list(r["cells"]) for r in t["rows"]], "widths": []}
 
 
@@ -85,20 +95,58 @@ def _iso(dt) -> str | None:
     return dt.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z") if dt else None
 
 
-def _get(s, fid: str, create_main: bool = True) -> Workbook:
+def role_for(s, wb: Workbook, me) -> str | None:
+    """owner, edit, view or None, like Google Sheets: the owner, people it was shared with, or anyone with the link."""
+    if me is not None and wb.owner == me.id:
+        return "owner"
+    best = None
+    if me is not None:
+        sh = s.scalar(select(Share).where(Share.file_id == wb.id, Share.email == me.email))
+        best = sh.role if sh else None
+    link = wb.link_access if wb.link_access in ("view", "edit") else None
+    if link and (best is None or ROLES[link] > ROLES[best]):
+        best = link
+    return best
+
+
+def resolve_id(request: Request, fid: str) -> str:
+    """"main" means the notebook in ?nb=, or else the signed-in account's own notebook."""
+    if fid != MAIN_ID:
+        return fid
+    nb = request.query_params.get("nb")
+    if nb:
+        return nb
+    return own_notebook_id(auth.require_user(request))
+
+
+def open_file(s, request: Request, fid: str, need: str = "view") -> tuple[Workbook, str]:
+    me = auth.current_user(request)
+    fid = resolve_id(request, fid)
     wb = s.get(Workbook, fid)
-    if wb is None and fid == MAIN_ID and create_main:
-        wb = Workbook(id=MAIN_ID, kind="main", name=MAIN_NAME, sheets=[])
-        s.add(wb)
-        s.commit()
-    if wb is None:
-        raise HTTPException(404, "That file doesn't exist any more")
-    return wb
+    if wb is None and me is not None and fid == own_notebook_id(me):
+        _cfg["new_notebook"](me)
+        wb = s.get(Workbook, fid)
+    role = role_for(s, wb, me) if wb is not None else None
+    if role is None:
+        if me is None:
+            raise HTTPException(401, "Sign in to open this file")
+        raise HTTPException(404, "You don't have access to this file, or it doesn't exist any more")
+    if ROLES[role] < ROLES[need]:
+        raise HTTPException(403, "You can view this file but not change it" if role == "view" else "Only the owner can do that")
+    return wb, role
 
 
-def _out(wb: Workbook, full: bool = True) -> dict:
+def _owner_email(s, wb: Workbook) -> str | None:
+    return s.scalar(select(User.email).where(User.id == wb.owner)) if wb.owner else None
+
+
+def _out(wb: Workbook, full: bool = True, role: str = "owner", owner_email: str | None = None) -> dict:
     d = {"id": wb.id, "kind": wb.kind, "name": wb.name, "updated_at": _iso(wb.updated_at),
-         "sheet_count": len(wb.sheets or []) + (1 if wb.kind == "main" else 0)}
+         "sheet_count": len(wb.sheets or []) + (1 if wb.kind == "main" else 0), "access": role,
+         "link_access": wb.link_access or "restricted", "agent": wb.kind == "main",
+         "google_sheet": wb.id == MAIN_ID}
+    if owner_email:
+        d["owner_email"] = owner_email
     if full:
         d["sheets"] = wb.sheets or []
     return d
@@ -106,6 +154,7 @@ def _out(wb: Workbook, full: bool = True) -> dict:
 
 class NewFile(BaseModel):
     name: str = ""
+    template: str = ""
 
 
 class SaveFile(BaseModel):
@@ -113,42 +162,110 @@ class SaveFile(BaseModel):
     sheets: list | None = None
 
 
+def _rows(*rows):
+    return [list(r) for r in rows]
+
+
+TEMPLATES = {
+    "lead-list": ("Lead list", [110 + 50, 150, 120, 120, 130, 180], _rows(
+        ("Company", "Website", "Contact", "Stage", "Deal size (Rs)", "Next step"),
+        ("Northwind Foods", "northwind.example", "Asha", "Contacted", "45000", "Send pricing"),
+        ("Blue Pine Studio", "bluepine.example", "Kabir", "Demo booked", "80000", "Prepare demo"),
+        ("Lotus Logistics", "lotus.example", "Meera", "New", "120000", "First call"),
+        ("", "", "", "Total", "=SUM(E2:E4)", ""),
+        ("", "", "", "Demos booked", '=COUNTIF(D2:D4,"Demo booked")', ""))),
+    "monthly-budget": ("Monthly budget", [170, 120, 120, 120], _rows(
+        ("Category", "Planned (Rs)", "Actual (Rs)", "Left (Rs)"),
+        ("Rent", "15000", "15000", "=B2-C2"),
+        ("Food", "6000", "6800", "=B3-C3"),
+        ("Travel", "2500", "1900", "=B4-C4"),
+        ("Phone and internet", "800", "800", "=B5-C5"),
+        ("Fun", "2000", "1200", "=B6-C6"),
+        ("Total", "=SUM(B2:B6)", "=SUM(C2:C6)", "=SUM(D2:D6)"))),
+    "trip-budget": ("Trip budget", [160, 120, 120], _rows(
+        ("Item", "Cost (Rs)", "Paid by"),
+        ("Train tickets", "3200", ""), ("Stay, 3 nights", "7500", ""), ("Food", "4000", ""),
+        ("Local travel", "1500", ""), ("Total", "=SUM(B2:B5)", ""),
+        ("Per person (4)", "=B6/4", ""))),
+    "weekly-planner": ("Weekly planner", [110, 220, 220, 90], _rows(
+        ("Day", "Top task", "Also", "Done?"),
+        ("Monday", "", "", ""), ("Tuesday", "", "", ""), ("Wednesday", "", "", ""), ("Thursday", "", "", ""),
+        ("Friday", "", "", ""), ("Saturday", "", "", ""), ("Sunday", "", "", ""),
+        ("Tasks done", '=COUNTIF(D2:D8,"yes")', "", ""))),
+}
+
+
 @router.get("/api/files")
-def list_files():
-    with _session() as s:
-        main = _get(s, MAIN_ID)
-        files = s.scalars(select(Workbook).where(Workbook.kind == "file")
+def list_files(request: Request):
+    """The signed-in account's own files, its notebook first."""
+    me = auth.require_user(request)
+    nb_id = own_notebook_id(me)
+    with _cfg["Session"]() as s:
+        main = s.get(Workbook, nb_id)
+        if main is None:
+            _cfg["new_notebook"](me)
+            main = s.get(Workbook, nb_id)
+        files = s.scalars(select(Workbook).where(Workbook.kind == "file", Workbook.owner == me.id)
                           .order_by(desc(Workbook.updated_at)).limit(MAX_FILES)).all()
         return [_out(main, False)] + [_out(f, False) for f in files]
 
 
+@router.get("/api/files-shared")
+def shared_with_me(request: Request):
+    me = auth.require_user(request)
+    with _cfg["Session"]() as s:
+        out = []
+        for sh in s.scalars(select(Share).where(Share.email == me.email)).all():
+            wb = s.get(Workbook, sh.file_id)
+            if wb is not None and wb.owner != me.id:
+                out.append(_out(wb, False, sh.role, _owner_email(s, wb)))
+        out.sort(key=lambda f: f["updated_at"] or "", reverse=True)
+        return out
+
+
 @router.post("/api/files")
-def new_file(body: NewFile):
+def new_file(body: NewFile, request: Request):
+    me = auth.require_user(request)
+    return _make_file(me, body.name, body.template)
+
+
+def _make_file(me, name: str, template: str = "", sheets: list | None = None) -> dict:
     now = time.time()
-    _created[:] = [t for t in _created if now - t < 3600]
-    if len(_created) >= 40:
+    made = _created.setdefault(me.id, [])
+    made[:] = [t for t in made if now - t < 3600]
+    if len(made) >= 40:
         raise HTTPException(429, "Lots of new files this hour; try again a little later")
-    with _session() as s:
-        if (s.scalar(select(func.count()).select_from(Workbook)) or 0) >= MAX_FILES:
-            raise HTTPException(400, "There are too many files; delete one first")
-        name = (body.name or "").strip()[:120] or "Untitled spreadsheet"
-        wb = Workbook(id=secrets.token_urlsafe(9), kind="file", name=name, sheets=[blank_sheet()])
+    tpl = TEMPLATES.get(template) if template else None
+    if template and not tpl:
+        raise HTTPException(400, "There's no template with that name")
+    with _cfg["Session"]() as s:
+        if (s.scalar(select(func.count()).select_from(Workbook).where(Workbook.owner == me.id)) or 0) >= MAX_FILES:
+            raise HTTPException(400, "You have too many files; delete one first")
+        name = (name or "").strip()[:120] or (tpl[0] if tpl else "Untitled spreadsheet")
+        if sheets is None:
+            sheets = [{"name": "Sheet1", "cells": [list(r) for r in tpl[2]], "widths": list(tpl[1])}] if tpl else [blank_sheet()]
+        sheets = clean_sheets(sheets) or [blank_sheet()]
+        if len(json.dumps(sheets)) > MAX_BYTES:
+            raise HTTPException(400, "This file is too big to save")
+        wb = Workbook(id=secrets.token_urlsafe(9), kind="file", name=name, sheets=sheets, owner=me.id,
+                      link_access="restricted")
         s.add(wb)
         s.commit()
-        _created.append(now)
+        made.append(now)
         return _out(wb)
 
 
 @router.get("/api/files/{fid}")
-def get_file(fid: str):
-    with _session() as s:
-        return _out(_get(s, fid))
+def get_file(fid: str, request: Request):
+    with _cfg["Session"]() as s:
+        wb, role = open_file(s, request, fid)
+        return _out(wb, True, role, _owner_email(s, wb) if role != "owner" else None)
 
 
 @router.put("/api/files/{fid}")
-def save_file(fid: str, body: SaveFile):
-    with _session() as s:
-        wb = _get(s, fid)
+def save_file(fid: str, body: SaveFile, request: Request):
+    with _cfg["Session"]() as s:
+        wb, role = open_file(s, request, fid, "edit")
         if body.name is not None and wb.kind == "file":
             wb.name = body.name.strip()[:120] or "Untitled spreadsheet"
         if body.sheets is not None:
@@ -160,41 +277,94 @@ def save_file(fid: str, body: SaveFile):
             wb.sheets = sheets
         wb.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         s.commit()
-        return _out(wb, False)
+        return _out(wb, False, role)
 
 
 @router.post("/api/files/{fid}/copy")
-def copy_file(fid: str):
-    with _session() as s:
-        wb = _get(s, fid)
-        name, sheets = wb.name, [dict(x) for x in (wb.sheets or [])]
-        if wb.kind == "main":
-            sheets = [_companies_sheet()] + sheets
-    return new_file_with(f"Copy of {name}"[:120], sheets)
-
-
-def new_file_with(name: str, sheets: list) -> dict:
-    d = new_file(NewFile(name=name))
-    return save_file(d["id"], SaveFile(sheets=sheets)) | {"id": d["id"]}
+def copy_file(fid: str, request: Request):
+    me = auth.require_user(request)
+    with _cfg["Session"]() as s:
+        wb, _ = open_file(s, request, fid)
+        name, sheets, kind, wid = wb.name, [dict(x) for x in (wb.sheets or [])], wb.kind, wb.id
+    if kind == "main":
+        sheets = [_companies_sheet(wid)] + sheets
+    return _make_file(me, f"Copy of {name}"[:120], sheets=sheets)
 
 
 @router.delete("/api/files/{fid}")
-def delete_file(fid: str):
-    if fid == MAIN_ID:
-        raise HTTPException(400, "The Company research file can't be deleted")
-    with _session() as s:
-        wb = _get(s, fid, create_main=False)
+def delete_file(fid: str, request: Request):
+    with _cfg["Session"]() as s:
+        wb, _ = open_file(s, request, fid, "owner")
+        if wb.kind == "main":
+            raise HTTPException(400, "The Company research notebook can't be deleted")
+        for sh in s.scalars(select(Share).where(Share.file_id == wb.id)).all():
+            s.delete(sh)
         s.delete(wb)
         s.commit()
     return {"deleted": fid}
 
 
-def _all_sheets(fid: str) -> tuple[str, list[dict]]:
-    with _session() as s:
-        wb = _get(s, fid)
-        name, sheets = wb.name, list(wb.sheets or [])
-    if fid == MAIN_ID:
-        sheets = [_companies_sheet()] + sheets
+# --- sharing, like Google Sheets ---------------------------------------------------------------
+
+class ShareRequest(BaseModel):
+    email: str | None = None
+    role: str | None = None          # view | edit | remove
+    link_access: str | None = None   # restricted | view | edit
+
+
+def _sharing(s, wb: Workbook) -> dict:
+    people = s.scalars(select(Share).where(Share.file_id == wb.id).order_by(Share.created_at)).all()
+    return {"id": wb.id, "name": wb.name, "owner_email": _owner_email(s, wb), "link_access": wb.link_access or "restricted",
+            "people": [{"email": p.email, "role": p.role} for p in people],
+            "link": ("/companies?nb=" + wb.id) if wb.kind == "main" else ("/file/" + wb.id)}
+
+
+@router.get("/api/files/{fid}/sharing")
+def get_sharing(fid: str, request: Request):
+    with _cfg["Session"]() as s:
+        wb, _ = open_file(s, request, fid, "owner")
+        return _sharing(s, wb)
+
+
+@router.post("/api/files/{fid}/sharing")
+def set_sharing(fid: str, body: ShareRequest, request: Request):
+    me = auth.require_user(request)
+    with _cfg["Session"]() as s:
+        wb, _ = open_file(s, request, fid, "owner")
+        if body.link_access is not None:
+            if body.link_access not in ("restricted", "view", "edit"):
+                raise HTTPException(400, "Pick who can open the link")
+            wb.link_access = body.link_access
+        if body.email is not None:
+            email = body.email.strip().lower()
+            if not auth.EMAIL_RE.match(email):
+                raise HTTPException(400, "Enter a valid email address")
+            if email == me.email:
+                raise HTTPException(400, "You already own this file")
+            sh = s.scalar(select(Share).where(Share.file_id == wb.id, Share.email == email))
+            if body.role == "remove":
+                if sh:
+                    s.delete(sh)
+            elif body.role in ("view", "edit"):
+                if sh:
+                    sh.role = body.role
+                else:
+                    n = s.scalar(select(func.count()).select_from(Share).where(Share.file_id == wb.id)) or 0
+                    if n >= MAX_SHARES:
+                        raise HTTPException(400, f"A file can be shared with up to {MAX_SHARES} people")
+                    s.add(Share(file_id=wb.id, email=email, role=body.role))
+            else:
+                raise HTTPException(400, "Pick Viewer or Editor")
+        s.commit()
+        return _sharing(s, wb)
+
+
+def _all_sheets(request: Request, fid: str) -> tuple[str, list[dict]]:
+    with _cfg["Session"]() as s:
+        wb, _ = open_file(s, request, fid)
+        name, sheets, kind, wid = wb.name, list(wb.sheets or []), wb.kind, wb.id
+    if kind == "main":
+        sheets = [_companies_sheet(wid)] + sheets
     return name, sheets
 
 
@@ -224,10 +394,10 @@ def _number(v: str):
 
 
 @router.get("/api/files/{fid}/export.xlsx")
-def export_xlsx(fid: str):
+def export_xlsx(fid: str, request: Request):
     from openpyxl import Workbook as XL
     from openpyxl.utils import get_column_letter
-    name, sheets = _all_sheets(fid)
+    name, sheets = _all_sheets(request, fid)
     book = XL()
     book.remove(book.active)
     for sh in sheets or [blank_sheet()]:
@@ -245,10 +415,10 @@ def export_xlsx(fid: str):
 
 
 @router.get("/api/files/{fid}/export.csv")
-def export_csv(fid: str, sheet: int = 0):
+def export_csv(fid: str, request: Request, sheet: int = 0):
     """One sheet as CSV, exactly as typed (formulas included). The page's own CSV download
     gives worked-out values instead."""
-    name, sheets = _all_sheets(fid)
+    name, sheets = _all_sheets(request, fid)
     if not 0 <= sheet < len(sheets):
         raise HTTPException(404, "no such sheet")
     buf = io.StringIO()

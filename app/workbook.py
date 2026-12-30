@@ -9,7 +9,7 @@ from __future__ import annotations
 from html import escape
 from urllib.parse import quote
 
-from app.filesui import FILES_CSS, FILES_JS, OPEN_DIALOG, file_menu  # noqa: E402
+from app.filesui import ACCOUNT, FILES_CSS, FILES_JS, OPEN_DIALOG, SHARE_DIALOG, file_menu  # noqa: E402
 
 MARK = """<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="3" width="26" height="26" rx="7" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M3 12.5h26M12.5 3v26" stroke="currentColor" stroke-width="2.2" opacity=".45"/><path d="M19.6 13.6l-4.3 6.1h3.1l-1.6 5.3 5.2-7h-3.2l1.9-4.4z" fill="currentColor"/></svg>"""
 ICONS = {
@@ -49,6 +49,13 @@ window.AVERAGEIF = (...a) => { const [r, crit, s] = splitIf(a); let n = 0, t = 0
 window.COUNTA = (...args) => args.map(flat).flat().filter(v => String(v ?? '').trim() !== '').length;
 const $ = s => document.querySelector(s);
 const root = document.documentElement;
+// A shared notebook is opened with ?nb=<id>; every call the page makes then goes to that notebook.
+const NB = new URLSearchParams(location.search).get('nb');
+const withNb = u => NB ? u + (u.includes('?') ? '&' : '?') + 'nb=' + encodeURIComponent(NB) : u;
+if(NB){ const _fetch = window.fetch.bind(window);
+  window.fetch = (u, o) => _fetch((typeof u === 'string' && u.startsWith('/api/') && !/[?&]nb=/.test(u)) ? withNb(u) : u, o); }
+function fixTabLinks(){ if(!NB) return; document.querySelectorAll('.tabs a[href^="/companies"],.tabs a[href^="/runs"],.tabs a[href^="/file/main"]').forEach(a => {
+  if(!/[?&]nb=/.test(a.getAttribute('href'))) a.href = withNb(a.getAttribute('href')); }); }
 """
 
 PET_JS = r"""
@@ -157,6 +164,7 @@ button,input{font:inherit;color:inherit}
 .main{flex:1;display:flex;min-height:0}
 .gridwrap{flex:1;min-width:0;position:relative;background:var(--sheet)}
 #grid{height:100%}
+.jexcel td.hint::before{content:'Your note for Scout (optional)';color:var(--faint);font-style:italic}
 .panel{width:440px;flex:none;border-left:1px solid var(--line);background:var(--page);overflow:auto;padding:20px 22px 40px;display:none}
 .panel.open{display:block}
 .panel .x{float:right;border:0;background:none;color:var(--faint);font-size:20px;cursor:pointer;line-height:1;padding:2px 8px;border-radius:6px}
@@ -321,6 +329,7 @@ const COLLETTERS = n => {let s='';n++;while(n){const r=(n-1)%26;s=String.fromCha
 async function load(){
   const r = await fetch('/api/table'); const d = await r.json();
   T.headers=d.headers; T.rows=d.rows; T.agent=d.agent_columns; T.input=d.input_columns; T.custom=d.custom_columns; T.running=d.running;
+  T.google = !!d.google_sheet; SHARE_ID = d.notebook; if(window.ROLE !== d.access){ setRole(d.access); if(grid) build(); }
   return d;
 }
 function widthFor(h){const l=h.toLowerCase();
@@ -335,16 +344,17 @@ function styleCell(cell, x, y, value){
   if(h==='fit' && FIT[value]) cell.classList.add('v-'+FIT[value]);
   if(h==='confidence'||h==='last checked') cell.classList.add('num');
   if(h==='status'||h==='evidence') cell.classList.add('muted');
+  cell.classList.toggle('hint', h==='notes' && !String(value||'').trim() && !!(row && row.key) && window.ROLE !== 'view');
 }
 function build(){
   const data = T.rows.map(r => r.cells.slice());
   const columns = T.headers.map(h => ({title: h, width: widthFor(h), type: 'text', wordWrap: false, align: 'left',
-      readOnly: T.agent.some(a => a.toLowerCase() === h.toLowerCase())}));
+      readOnly: window.ROLE === 'view' || T.agent.some(a => a.toLowerCase() === h.toLowerCase())}));
   $('#grid').innerHTML='';
   grid = jspreadsheet($('#grid'), {
     data: data.length ? data : [Array(T.headers.length).fill('')], columns, minSpareRows: 30, tableOverflow: true,
     tableWidth: '100%', tableHeight: ($('.gridwrap').clientHeight) + 'px', columnSorting: true, allowInsertColumn: false,
-    allowDeleteColumn: false, allowRenameColumn: false, allowInsertRow: true, allowDeleteRow: false, defaultColWidth: 150,
+    editable: window.ROLE !== 'view', allowDeleteColumn: false, allowRenameColumn: false, allowInsertRow: window.ROLE !== 'view', allowDeleteRow: false, defaultColWidth: 150,
     updateTable: (inst, cell, x, y, value) => styleCell(cell, x, y, value),
     onchange: (inst, cell, x, y, value) => { if(!applying) saveCell(+x, +y, value); },
     onselection: (inst, x1, y1, x2, y2) => onSelect(+x1, +y1, +x2, +y2),
@@ -373,8 +383,9 @@ async function saveCell(x, y, value){
   const col = T.headers[x];
   try{ const r = await fetch('/api/cell', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({row:y, column:col, value: String(value ?? '')})});
     const j = await r.json(); if(!r.ok) throw new Error(j.detail||'not saved');
-    if(j.run_started){ markBusy(y); petExpect(y); toast('Saved to the Google Sheet. The agent will fill in the rest of the row.'); watchSoon(); }
-    else toast('Saved to the Google Sheet');
+    const where = T.google ? 'Saved to the Google Sheet' : 'Saved';
+    if(j.run_started){ markBusy(y); petExpect(y); toast(where + '. The agent will fill in the rest of the row.'); watchSoon(); }
+    else toast(where);
   }catch(e){ toast('Could not save: '+e.message); }
 }
 function onSelect(x1, y1, x2, y2){
@@ -415,20 +426,21 @@ $('#imgfile').addEventListener('change', async e => { const f = e.target.files[0
   await load(); apply(); watchSoon(); }catch(err){ toast('Could not read the image: '+err.message); } e.target.value=''; });
 __PET_JS__
 __FILES_JS__
-function fileSave(){ closeMenu(); toast('Everything on this sheet saves to the Google Sheet as you type.'); }
+function fileSave(){ closeMenu(); toast(T.google ? 'Everything on this sheet saves to the Google Sheet as you type.' : 'Everything on this sheet saves as you type.'); }
 function fileCsv(){ closeMenu(); if(!grid) return; downloadCsv(gridValues(grid, T.headers), 'Companies'); }
 let MAIN_SHEETS = [];
 async function loadTabs(){ try{ const f = await api('/api/files/main'); MAIN_SHEETS = f.sheets || []; const box = $('#xtabs'); box.innerHTML = '';
-  MAIN_SHEETS.forEach((sh, i) => { const a = document.createElement('a'); a.href = '/file/main?s=' + i; a.textContent = sh.name; box.append(a); }); }catch(e){} }
+  setRole(f.access, f.owner_email); SHARE_ID = f.id;
+  MAIN_SHEETS.forEach((sh, i) => { const a = document.createElement('a'); a.href = withNb('/file/main?s=' + i); a.textContent = sh.name; box.append(a); }); fixTabLinks(); }catch(e){} }
 async function addMainSheet(){ try{ if(MAIN_SHEETS.length >= 20){ toast('A file can have up to 20 sheets'); return; }
   const names = new Set(MAIN_SHEETS.map(s => s.name.toLowerCase())); let n = MAIN_SHEETS.length + 2; while(names.has('sheet' + n)) n++;
   const sheets = MAIN_SHEETS.concat([{name: 'Sheet' + n, cells: [], widths: []}]);
-  await api('/api/files/main', {method: 'PUT', body: JSON.stringify({sheets})}); location.href = '/file/main?s=' + (sheets.length - 1); }
+  await api('/api/files/main', {method: 'PUT', body: JSON.stringify({sheets})}); location.href = withNb('/file/main?s=' + (sheets.length - 1)); }
   catch(e){ toast('Could not add a sheet: ' + e.message); } }
 loadTabs();
 
 function setState(){ const busy = T.running || T.rows.some(r=>r.status==='processing'); petWatch();
-  $('#state').innerHTML = busy ? '<img class="mini sp" src="/static/scout-dark.png" alt=""><img class="mini se" src="/static/scout-light.png" alt="">Scout is looking into it…' : '<span class="dot"></span>Synced with the Google Sheet';
+  $('#state').innerHTML = busy ? '<img class="mini sp" src="/static/scout-dark.png" alt=""><img class="mini se" src="/static/scout-light.png" alt="">Scout is looking into it…' : '<span class="dot"></span>' + (T.google ? 'Synced with the Google Sheet' : window.ROLE === 'view' ? 'View only' : 'All changes saved');
   $('#st-rows').textContent = T.rows.filter(r=>r.key).length; }
 function watchSoon(){ clearTimeout(pollTimer); pollTimer = setTimeout(poll, 2500); }
 async function poll(){ try{ await load(); apply(); setState(); if(!lastKey && T.rows.some(r=>r.key) && $('#panel-body .hello')) closePanel();
@@ -455,7 +467,7 @@ def render_workbook(sheet_url: str | None, settings) -> str:
 </head><body><div class="app">
 <header class="title"><a class="brand" href="/">{MARK}<b><i class="w1">Pastel</i><i class="w2">Electric</i></b></a>
 <span class="tag">The spreadsheet that fills itself in</span><span class="spacer"></span>{sheet}
-<div class="theme" role="group" aria-label="Theme"><button data-t="pastel" onclick="setTheme('pastel')">Pastel</button><button data-t="electric" onclick="setTheme('electric')">Electric</button></div></header>
+{ACCOUNT}<div class="theme" role="group" aria-label="Theme"><button data-t="pastel" onclick="setTheme('pastel')">Pastel</button><button data-t="electric" onclick="setTheme('electric')">Electric</button></div></header>
 <div class="ribbon" role="toolbar">{file_menu("companies")}<span class="sep"></span>
 <button class="rb primary" onclick="runNow(this)">{ICONS["run"]}<span>Run agent</span></button>
 <button class="rb" onclick="refillRow()">{ICONS["refill"]}<span>Fill this row again</span></button>
@@ -469,7 +481,7 @@ def render_workbook(sheet_url: str | None, settings) -> str:
 <input id="fxin" placeholder="Type a company in column A, or a formula like =AVERAGE(E1:E5), then press Enter" aria-label="Cell contents"></div>
 <div class="main"><div class="gridwrap"><div id="grid"></div></div>
 <aside class="panel" id="panel" aria-label="Case file"><button class="x" onclick="closePanel()" aria-label="Close">×</button><div id="panel-body"></div></aside></div>
-<nav class="bottom"><div class="tabs" id="tabs"><a class="on" href="/">Companies</a><a href="/runs">Runs</a><span id="xtabs" style="display:contents"></span><button class="addtab" onclick="addMainSheet()" title="Add a sheet" aria-label="Add a sheet">+</button></div>
+<nav class="bottom"><div class="tabs" id="tabs"><a class="on" href="/companies">Companies</a><a href="/runs">Runs</a><span id="xtabs" style="display:contents"></span><button class="addtab" onclick="addMainSheet()" title="Add a sheet" aria-label="Add a sheet">+</button></div>
 <span class="stats"><span>Companies <b id="st-rows">0</b></span><span>Count <b id="st-count">–</b></span><span>Sum <b id="st-sum">–</b></span><span class="avg">Average <b id="st-avg">–</b></span></span><button class="petshow" id="petshow" hidden onclick="petShow()">Show Scout</button></nav></div>
 <template id="hello"><div class="hello"><img class="scout sp" src="/static/scout-dark.png" alt="Scout, a little ferret detective with a magnifying glass"><img class="scout se" src="/static/scout-light.png" alt="Scout, a little ferret detective with a magnifying glass">
 <h3>Type a company to begin</h3><p>Write a company name in column A. The agent reads its website in a real browser, checks three
@@ -479,6 +491,7 @@ other sources and fills in the rest of the row. Add your own columns, like Found
 <div class="chips"><button type="button" onclick="addColumn('Founded')">Founded</button><button type="button" onclick="addColumn('Headquarters')">Headquarters</button><button type="button" onclick="addColumn('Industry')">Industry</button><button type="button" onclick="addColumn('CEO')">CEO</button></div>
 <div class="row"><button type="button" class="rb" onclick="$('#coldlg').close()">Cancel</button><button class="rb primary" type="submit">Add column</button></div></form></dialog>
 {OPEN_DIALOG}
+{SHARE_DIALOG}
 {PET_HTML}
 <div class="toast" id="toast" role="status"></div>
 <script src="/static/vendor/jsuites.js"></script><script src="/static/vendor/jspreadsheet.js"></script>

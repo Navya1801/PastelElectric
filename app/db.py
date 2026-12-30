@@ -98,6 +98,36 @@ class Run(Base):
     started_at = Column(DateTime, default=utcnow)
     finished_at = Column(DateTime)
     summary = Column(JSON)
+    owner = Column(String(24))        # which notebook the run was for ("main" is the Google Sheet one)
+
+
+class User(Base):
+    """An account. Passwords are stored only as scrypt hashes."""
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True)
+    email = Column(String(254), unique=True, nullable=False, index=True)
+    pw_hash = Column(String(300), nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class AuthSession(Base):
+    """A signed-in browser. Only a hash of the cookie's token is kept."""
+    __tablename__ = "auth_sessions"
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = Column(DateTime, default=utcnow)
+    expires_at = Column(DateTime, nullable=False)
+
+
+class Share(Base):
+    """Someone the owner shared a file with, by email, as a viewer or an editor."""
+    __tablename__ = "shares"
+    __table_args__ = (UniqueConstraint("file_id", "email"),)
+    id = Column(Integer, primary_key=True)
+    file_id = Column(String(24), nullable=False, index=True)
+    email = Column(String(254), nullable=False, index=True)
+    role = Column(String(10), default="view")    # view | edit
+    created_at = Column(DateTime, default=utcnow)
 
 
 class Workbook(Base):
@@ -110,6 +140,28 @@ class Workbook(Base):
     sheets = Column(JSON)   # [{"name": str, "cells": [[str]], "widths": [int]}]
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    owner = Column(Integer, index=True)            # users.id; a file is private to its owner
+    link_access = Column(String(10), default="restricted")   # restricted | view | edit (anyone with the link)
+    agent_table = Column(JSON)   # a notebook's own Companies table, for everyone but the Google Sheet owner
+
+
+NEW_COLUMNS = {"workbooks": [("owner", "INTEGER"), ("link_access", "VARCHAR(10)"), ("agent_table", "JSON")],
+               "runs": [("owner", "VARCHAR(24)")]}
+
+
+def add_missing_columns(engine) -> None:
+    """create_all makes new tables but never changes old ones, so add the new columns by hand."""
+    from sqlalchemy import inspect, text
+    insp = inspect(engine)
+    tables = set(insp.get_table_names())
+    for table, cols in NEW_COLUMNS.items():
+        if table not in tables:
+            continue
+        have = {c["name"] for c in insp.get_columns(table)}
+        for name, typ in cols:
+            if name not in have:
+                with engine.begin() as cx:
+                    cx.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {typ}"))
 
 
 _engines: dict[str, object] = {}
@@ -131,6 +183,7 @@ def get_engine(url: str):
                 url_fixed = url
             engine = create_engine(url_fixed, pool_pre_ping=True, pool_size=3, max_overflow=2)
         Base.metadata.create_all(engine)
+        add_missing_columns(engine)
         _engines[url] = engine
     return _engines[url]
 
@@ -177,7 +230,7 @@ def clear_interrupted(s: Session) -> int:
     return n
 
 
-def start_run(s: Session, trigger: str, stale_minutes: int = 30) -> Run | None:
+def start_run(s: Session, trigger: str, stale_minutes: int = 30, owner: str = "main") -> Run | None:
     """Take the run lock. Returns None if another run is still going (and isn't stale)."""
     cutoff = utcnow() - timedelta(minutes=stale_minutes)
     running = s.scalars(select(Run).where(Run.status == "running")).all()
@@ -188,7 +241,7 @@ def start_run(s: Session, trigger: str, stale_minutes: int = 30) -> Run | None:
             r.summary = {"note": "marked failed: stale lock"}
         else:
             return None
-    run = Run(trigger=trigger, status="running")
+    run = Run(trigger=trigger, status="running", owner=owner)
     s.add(run)
     s.commit()
     return run
