@@ -6,7 +6,7 @@
 
 Type a company into a row, or add it to the Google Sheet. An agent reads its website in a real browser, checks three other sources, decides whether it is a fit and fills in the rest of the row. It keeps itself running.
 
-**Live app:** LIVE_URL_HERE
+**Live app:** https://pastelelectric.onrender.com (free plan: the first visit after a quiet spell can take about a minute to wake up)
 
 <br clear="right">
 
