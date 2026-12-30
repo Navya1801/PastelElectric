@@ -113,7 +113,7 @@ h2{font:600 13px Instrument,sans-serif;color:var(--soft);margin:30px 0 10px}
 .ev li.against{color:var(--no)}
 .tag{display:inline-block;font:11.5px DMMono,ui-monospace,monospace;color:var(--faint);margin-top:2px}
 .none{color:var(--faint);font-size:13px}
-.checks{background:var(--warn-bg);color:var(--warn);border-radius:10px;padding:10px 14px;font-size:13.5px;margin-top:12px;max-width:72ch}
+.checks{overflow-wrap:anywhere;word-break:break-word;background:var(--warn-bg);color:var(--warn);border-radius:10px;padding:10px 14px;font-size:13.5px;margin-top:12px;max-width:72ch}
 .checks b{font-weight:600}
 .ask{font:700 19px/1.35 Bricolage,Instrument,sans-serif;margin:0;max-width:60ch}
 .sources{border:1px solid var(--line);border-radius:12px;background:var(--panel)}
@@ -230,8 +230,11 @@ def _signal_summary(s: dict) -> str:
             bits.append(f"{d['employees']:,} employees")
         return escape("; ".join(bits))
     if src == "github":
-        return escape(f'{d.get("org")}: {d.get("public_repos")} public repos, last push '
-                      f'{d.get("last_push_days_ago")} days ago')
+        if not d.get("public_repos"):
+            return escape(f'{d.get("org")}: no public repositories')
+        days = d.get("last_push_days_ago")
+        return escape(f'{d.get("org")}: {d.get("public_repos")} public repos'
+                      + (f', last push {days} days ago' if days is not None else ""))
     if src == "hackernews":
         return escape(f'{d.get("stories_last_12_months", 0)} stories in the last 12 months')
     return ""
@@ -248,7 +251,8 @@ def _detail(c: dict, detail: dict | None) -> str:
                }.get(c.get("status"), "This company will be looked at on the next run.")
         return f'<div class="head"><h1>{escape(c["company"])}</h1>{site_link}</div><p class="why">{msg}</p>'
     pct = int(round(v["confidence"] * 100))
-    notes = v.get("grounding_notes") or []
+    notes = [("Basic checks only, because the AI model could not be reached. It will be judged again on the next run."
+              if str(n).startswith("model unavailable") else n) for n in (v.get("grounding_notes") or [])]
     checks = ('<div class="checks"><b>Checks applied:</b> ' + escape("; ".join(notes)) + "</div>") if notes else ""
     extra = ""
     if detail:

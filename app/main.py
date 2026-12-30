@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import desc, select
 
+import app.judge as judge_mod
 from app.ask import answer as scout_answer
 from app.config import get_settings
 from app.db import Company, Run, company_key, session_factory
@@ -99,6 +100,7 @@ def health():
         last = s.scalar(select(Run).order_by(desc(Run.id)).limit(1))
     return {"ok": True, "scheduler": settings.scheduler_enabled, "poll_minutes": settings.poll_minutes,
             "llm": "gemini" if settings.gemini_api_key else ("groq" if settings.groq_api_key else "none"),
+            "gemini_model": judge_mod._working_model or settings.gemini_model,
             "sheet": "google" if settings.sheet_id else "local-csv",
             "last_run": {"id": last.id, "status": last.status, "trigger": last.trigger,
                          "started_at": last.started_at.isoformat() + "Z"} if last else None}

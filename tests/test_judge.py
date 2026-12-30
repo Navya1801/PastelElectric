@@ -76,7 +76,7 @@ def test_falls_back_from_gemini_to_groq_to_rules(settings, monkeypatch):
     monkeypatch.setattr(J, "ask_groq", boom)
     v, who = J.judge("Acme", "", GOOD_SIGNALS, CTX, settings)
     assert who == "rules-fallback" and v["confidence"] <= 0.4
-    assert any("model unavailable" in n for n in v["grounding_notes"])
+    assert any("free quota was used up" in n for n in v["grounding_notes"])
 
 
 def test_post_retries_on_429(monkeypatch):

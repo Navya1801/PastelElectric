@@ -127,7 +127,7 @@ td.mine{box-shadow:inset 3px 0 0 var(--selstrong)}
 .conf b{font:14px DMMono,ui-monospace,monospace}
 .why{font-size:14px;line-height:1.6;margin:12px 0 4px}
 h2{font:600 12.5px Instrument,sans-serif;color:var(--soft);margin:22px 0 8px}
-.checks{background:var(--maybebg);color:var(--maybe);border-radius:10px;padding:9px 12px;font-size:13px;margin-top:10px}
+.checks{overflow-wrap:anywhere;word-break:break-word;background:var(--maybebg);color:var(--maybe);border-radius:10px;padding:9px 12px;font-size:13px;margin-top:10px}
 .case{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:12px;background:var(--sheet);overflow:hidden}
 .crit{padding:12px 12px 14px;border-left:1px solid var(--line)}.crit:nth-child(odd){border-left:0}.crit:nth-child(n+3){border-top:1px solid var(--line)}
 .crit .t{font-weight:600;font-size:13.5px}.crit .h{color:var(--faint);font-size:11.5px;line-height:1.35}

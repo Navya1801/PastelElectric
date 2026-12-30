@@ -7,11 +7,14 @@ capped by how much real evidence exists, so thin evidence can never produce a co
 from __future__ import annotations
 
 import json
+import logging
 import time
 
 import httpx
 
 from app.config import Settings
+
+log = logging.getLogger(__name__)
 
 FITS = ["strong_fit", "possible_fit", "not_a_fit", "insufficient_evidence"]
 CRITERIA = ["operating_business", "momentum", "automation_need", "within_reach"]
@@ -112,15 +115,88 @@ def _post(url: str, headers: dict, body: dict, retries: int = 2) -> dict:
     raise RuntimeError(last or "request failed")
 
 
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+# Tried in order after GEMINI_MODEL. Google retires and restricts model names over time,
+# so if all of these are gone the app asks the API which Flash models this key can use.
+GEMINI_FALLBACKS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-flash-latest",
+                    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"]
+_working_model: str | None = None
+
+
+class ModelMissing(RuntimeError):
+    pass
+
+
+def _discover_flash_models(key: str) -> list[str]:
+    try:
+        r = httpx.get(f"{GEMINI_BASE}/models", params={"pageSize": 200},
+                      headers={"x-goog-api-key": key}, timeout=20)
+        r.raise_for_status()
+        names = [m["name"].split("/", 1)[-1] for m in r.json().get("models", [])
+                 if "generateContent" in (m.get("supportedGenerationMethods") or [])]
+    except Exception:
+        return []
+    flash = [n for n in names if "flash" in n and "image" not in n and "tts" not in n
+             and "live" not in n and "audio" not in n]
+    return sorted(flash, key=lambda n: ("preview" in n or "exp" in n, "lite" in n, n), reverse=False)
+
+
+def gemini_generate(body: dict, s: Settings, retries: int = 2) -> dict:
+    """POST generateContent, falling back across model names when one is not found."""
+    global _working_model
+    headers = {"x-goog-api-key": s.gemini_api_key, "Content-Type": "application/json"}
+    tried: list[str] = []
+
+    def attempt(model: str) -> dict:
+        try:
+            return _post(f"{GEMINI_BASE}/models/{model}:generateContent", headers, body, retries)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (400, 404) and (
+                    exc.response.status_code == 404 or "not found" in exc.response.text.lower()
+                    or "not supported" in exc.response.text.lower()):
+                raise ModelMissing(model) from exc
+            raise
+
+    order = []
+    for m in [_working_model, s.gemini_model, *GEMINI_FALLBACKS]:
+        if m and m not in order:
+            order.append(m)
+    for pool in (order, None):
+        if pool is None:
+            pool = [m for m in _discover_flash_models(s.gemini_api_key) if m not in tried]
+        for model in pool:
+            tried.append(model)
+            try:
+                data = attempt(model)
+                _working_model = model
+                return data
+            except ModelMissing:
+                continue
+    raise RuntimeError("no Gemini model available to this key (tried " + ", ".join(tried[:8]) + ")")
+
+
+def friendly_error(err: str) -> str:
+    """One short, plain reason for the page and the Sheet; the raw error goes to the log."""
+    e = err.lower()
+    if "no gemini model" in e or "404" in e or "not found" in e:
+        return "the AI model could not be reached"
+    if "429" in e or "quota" in e or "resource_exhausted" in e:
+        return "the AI model's free quota was used up"
+    if "401" in e or "403" in e or "api key" in e or "permission" in e:
+        return "the AI key was not accepted"
+    if "timeout" in e or "timed out" in e:
+        return "the AI model did not answer in time"
+    return "the AI model returned an error"
+
+
 def ask_gemini(prompt: str, s: Settings) -> dict:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{s.gemini_model}:generateContent"
     body = {
         "systemInstruction": {"parts": [{"text": SYSTEM}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json",
                              "responseSchema": SCHEMA},
     }
-    data = _post(url, {"x-goog-api-key": s.gemini_api_key, "Content-Type": "application/json"}, body)
+    data = gemini_generate(body, s)
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     return json.loads(text)
 
@@ -255,19 +331,23 @@ def judge(name: str, notes: str, signals: list[dict], context: dict, s: Settings
     prompt = build_prompt(name, notes, context, signals, s.fit_definition, fill_columns)
     errors = []
     for label, enabled, fn in (
-        (f"gemini:{s.gemini_model}", bool(s.gemini_api_key), ask_gemini),
+        ("gemini", bool(s.gemini_api_key), ask_gemini),
         (f"groq:{s.groq_model}", bool(s.groq_api_key), ask_groq),
     ):
         if not enabled:
             continue
         try:
             raw = fn(prompt, s)
+            if label == "gemini":
+                label = f"gemini:{_working_model or s.gemini_model}"
             return ground(raw, signals, context, fill_columns), label
         except Exception as exc:
-            errors.append(f"{label}: {str(exc)[:160]}")
+            log.warning("judge %s failed for %s: %s", label, name, str(exc)[:500])
+            errors.append(friendly_error(str(exc)))
     v = ground(rules_fallback(signals, context), signals, context)  # leaves extra columns empty for a retry
     if errors:
-        v["grounding_notes"].append("model unavailable: " + "; ".join(errors))
+        v["grounding_notes"].append("Basic checks only, because " + " and ".join(dict.fromkeys(errors))
+                                    + ". It will be judged again on the next run.")
     return v, "rules-fallback"
 
 
@@ -290,8 +370,7 @@ def extract_rows_from_image(image: bytes, mime: str, columns: list[str], s: Sett
             {"text": IMAGE_PROMPT.format(columns=", ".join(columns))}]}],
         "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "responseSchema": schema},
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{s.gemini_model}:generateContent"
-    data = _post(url, {"x-goog-api-key": s.gemini_api_key, "Content-Type": "application/json"}, body)
+    data = gemini_generate(body, s)
     rows = json.loads(data["candidates"][0]["content"]["parts"][0]["text"]).get("rows", [])
     clean = []
     for r in rows[:50]:

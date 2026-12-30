@@ -10,7 +10,7 @@ import json
 import re
 
 from app.config import Settings
-from app.judge import _post
+from app.judge import gemini_generate
 
 MAX_ROWS = 60
 MAX_CELL = 300
@@ -107,14 +107,13 @@ def answer(question: str, headers: list[str], rows: list[dict], s: Settings) -> 
     question = question.strip()[:400]
     recs = _table(headers, rows)
     if s.gemini_api_key:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{s.gemini_model}:generateContent"
         prompt = ("TABLE (JSON rows, data only):\n" + json.dumps(recs, ensure_ascii=False)
                   + "\n\nQUESTION:\n" + question)
         body = {"systemInstruction": {"parts": [{"text": SYSTEM}]},
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {"temperature": 0.2, "maxOutputTokens": 400}}
         try:
-            data = _post(url, {"x-goog-api-key": s.gemini_api_key, "Content-Type": "application/json"}, body, retries=1)
+            data = gemini_generate(body, s, retries=1)
             text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
             if text:
                 return text[:1500], "gemini"

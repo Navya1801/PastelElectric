@@ -17,7 +17,7 @@ Type a company into a row, or add it to the Google Sheet. An agent reads its web
 | 1 | **Source** | A Google Sheet (`Company`, `Website`, `Notes`), or a name typed straight into the grid, which saves it to the Sheet. The app reads the Sheet every 5 minutes, so new rows are picked up with no restart. |
 | 2 | **Enrich** | Four independent signals per company: the company's **own website read in a real headless Chromium browser (Playwright)**, Wikipedia + Wikidata, GitHub organisation activity and Hacker News mentions. Public pages only; a login wall or bot check is recorded, never bypassed. |
 | 3 | **Persist** | Postgres (Neon free tier). Companies, raw signals, every verdict ever made, and every run are stored. |
-| 4 | **Judge** | Gemini 2.5 Flash returns a structured verdict (JSON schema enforced): fit call, confidence, four criteria, evidence tied to named signals, reasoning and a follow-up question. Code then checks the answer (see below). |
+| 4 | **Judge** | Gemini Flash returns a structured verdict (JSON schema enforced): fit call, confidence, four criteria, evidence tied to named signals, reasoning and a follow-up question. Code then checks the answer (see below). |
 | 5 | **Sync back** | Verdicts are written to the Sheet with a Google Cloud service account (no personal login, no keys in URLs). |
 | 6 | **Run itself** | An in-app scheduler runs every 5 minutes. `POST /api/run` starts a run on demand and `GET /api/companies` answers queries. |
 | 7 | **Ship** | One Dockerfile, deployed on Render's free tier. |
@@ -111,7 +111,7 @@ Every cap that fires is written next to the reasoning in the Sheet ("Checks: con
 |---|---|---|
 | **Python + FastAPI** | Fast to build, typed request models, free API docs at `/docs` | |
 | **Playwright (Chromium)** | Most company sites render with JavaScript; a plain HTTP call sees an empty page. Playwright is the most reliable headless browser library | Adds ~400 MB to the image |
-| **Gemini 2.5 Flash** | Generous free tier and native JSON-schema output, so verdicts always parse | Free tier has per-minute limits, hence the Groq fallback |
+| **Gemini Flash** | Generous free tier and native JSON-schema output, so verdicts always parse | Free tier has per-minute limits, hence the Groq fallback |
 | **Neon Postgres** | Real Postgres, free, survives restarts and redeploys | Cold start of a second or two |
 | **gspread + service account** | Proper machine authentication; the Sheet is shared with one robot email | |
 | **Jspreadsheet CE** | Free, MIT-licensed spreadsheet grid with formulas, so the page feels like Excel without building one | Fewer functions than Excel |

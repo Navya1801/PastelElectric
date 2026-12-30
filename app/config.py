@@ -35,7 +35,7 @@ class Settings:
     # The service-account JSON, pasted whole into one environment variable (or a path to the file).
     google_credentials: str = field(default_factory=lambda: _env("GOOGLE_SERVICE_ACCOUNT_JSON"))
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
-    gemini_model: str = field(default_factory=lambda: _env("GEMINI_MODEL", "gemini-2.5-flash"))
+    gemini_model: str = field(default_factory=lambda: _env("GEMINI_MODEL", "gemini-3.6-flash"))
     groq_api_key: str = field(default_factory=lambda: _env("GROQ_API_KEY"))
     groq_model: str = field(default_factory=lambda: _env("GROQ_MODEL", "llama-3.3-70b-versatile"))
     github_token: str = field(default_factory=lambda: _env("GITHUB_TOKEN"))
