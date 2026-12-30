@@ -150,3 +150,76 @@ def render_book(fid: str) -> str:
 {BOOK_JS}
 {PET_JS}
 setTheme(root.dataset.theme || 'pastel');</script></body></html>"""
+
+
+RUNS_JS = r"""
+function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),3200);}
+function setTheme(name){root.dataset.theme=name;localStorage.setItem('pe-theme',name);
+  document.querySelectorAll('.theme button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));}
+const T = {headers: [], rows: [], running: false};
+window.PET_HELLO = "These are the agent's runs. Each one checks the Sheet for new or changed companies.";
+const LABEL = {strong_fit:'Strong fit', possible_fit:'Possible fit', not_a_fit:'Not a fit', insufficient_evidence:'Insufficient evidence'};
+const WHO = {schedule:'the app, every 5 minutes', startup:'the app, on start', api:'Run agent button', github:'GitHub, every 30 minutes', 'typed-row':'a typed row', upload:'an image upload', 'image-upload':'an image upload', 'new-column':'a new column', cli:'command line'};
+let grid = null, RUNS = [];
+function fmt(iso){ if(!iso) return ''; const d = new Date(iso); return d.toLocaleString([], {day:'numeric', month:'short', hour:'numeric', minute:'2-digit'}); }
+function took(a, b){ if(!a || !b) return ''; const s = Math.round((new Date(b) - new Date(a)) / 1000); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min ' + (s % 60) + ' s'; }
+function rowsFor(runs){ return runs.map(r => { const sm = r.summary || {}; const done = (sm.processed || []);
+  const res = done.map(p => p.company + ': ' + (LABEL[p.fit] || p.fit) + ' ' + Number(p.confidence).toFixed(2)).join('; ');
+  const status = r.status === 'running' ? 'Running' : r.status === 'done' ? 'Done' : (sm.note ? 'Stopped: ' + sm.note : 'Failed');
+  return ['#' + r.id, fmt(r.started_at), took(r.started_at, r.finished_at), WHO[r.trigger] || r.trigger || '', status, String(done.length), String(sm.skipped ?? ''), res || (sm.errors && sm.errors.length ? sm.errors.join('; ') : '')]; }); }
+const HEAD = ['Run', 'Started', 'Took', 'Started by', 'Status', 'Checked', 'Unchanged', 'Results'];
+const WIDTHS = [70, 140, 100, 190, 150, 80, 95, 620];
+function build(){ $('#grid').innerHTML = '';
+  grid = jspreadsheet($('#grid'), {data: rowsFor(RUNS), columns: HEAD.map((h, i) => ({title: h, width: WIDTHS[i], type: 'text', readOnly: true, align: 'left', wordWrap: false})),
+    tableOverflow: true, tableWidth: '100%', tableHeight: ($('.gridwrap').clientHeight) + 'px', minDimensions: [8, 30], stripHTML: true, columnSorting: true,
+    allowInsertColumn: false, allowDeleteColumn: false, allowInsertRow: false, allowDeleteRow: false, allowRenameColumn: false, contextMenu: () => false,
+    onselection: (inst, x1, y1) => { const v = grid.getValueFromCoords(+x1, +y1); $('#fxin').value = v ?? ''; $('#ref').textContent = String.fromCharCode(65 + (+x1)) + (+y1 + 1); } }); }
+async function loadRuns(){ try{ RUNS = await api('/api/runs?limit=50'); T.running = RUNS.some(r => r.status === 'running');
+    $('#state').innerHTML = T.running ? '<img class="mini sp" src="/static/scout-dark.png" alt=""><img class="mini se" src="/static/scout-light.png" alt="">Scout is running now…' : '<span class="dot"></span>' + RUNS.length + ' runs';
+    if(grid){ grid.setData(rowsFor(RUNS)); } else build(); if(window.petTick){ petBusy = T.running; petTick(); } }catch(e){ toast('Could not load the runs'); }
+  setTimeout(loadRuns, T.running ? 4000 : 20000); }
+async function runNow(btn){ btn.disabled = true; try{ const r = await fetch('/api/run', {method:'POST'}); const j = await r.json();
+  toast(r.ok ? 'The agent is checking the Sheet now.' : (j.detail || 'Could not start')); setTimeout(loadRuns, 1500); } finally { setTimeout(()=>btn.disabled=false, 4000); } }
+function fileSave(){ closeMenu(); toast('Runs are saved by the app as they happen.'); }
+function fileCsv(){ closeMenu(); downloadCsv([HEAD].concat(rowsFor(RUNS)), 'PastelElectric runs'); }
+let MAIN_SHEETS = [];
+async function loadTabs(){ try{ const f = await api('/api/files/main'); MAIN_SHEETS = f.sheets || []; const box = $('#xtabs'); box.innerHTML = '';
+  MAIN_SHEETS.forEach((sh, i) => { const a = document.createElement('a'); a.href = '/file/main?s=' + i; a.textContent = sh.name; box.append(a); }); }catch(e){} }
+async function addMainSheet(){ try{ const names = new Set(MAIN_SHEETS.map(s => s.name.toLowerCase())); let n = MAIN_SHEETS.length + 2; while(names.has('sheet' + n)) n++;
+  const sheets = MAIN_SHEETS.concat([{name: 'Sheet' + n, cells: [], widths: []}]); await api('/api/files/main', {method: 'PUT', body: JSON.stringify({sheets})});
+  location.href = '/file/main?s=' + (sheets.length - 1); }catch(e){ toast('Could not add a sheet: ' + e.message); } }
+window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(build, 300); });
+loadTabs(); loadRuns();
+"""
+
+
+def render_runs() -> str:
+    icon = quote(MARK.replace("currentColor", "#A693C2").replace(' class="mark"', ' xmlns="http://www.w3.org/2000/svg"'))
+    menu = file_menu("main").replace("Download this sheet as CSV", "Download the runs as CSV")
+    return f"""<!doctype html><html lang="en" data-theme="pastel"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Runs · PastelElectric</title>
+<link rel="icon" href="data:image/svg+xml,{icon}">
+<link rel="stylesheet" href="/static/vendor/jsuites.css"><link rel="stylesheet" href="/static/vendor/jspreadsheet.css">
+<style>{CSS}{FILES_CSS}{BOOK_CSS}</style>
+<script>(function(){{var t=localStorage.getItem('pe-theme');if(t)document.documentElement.dataset.theme=t;}})();</script>
+</head><body><div class="app">
+<header class="title"><a class="brand" href="/">{MARK}<b><i class="w1">Pastel</i><i class="w2">Electric</i></b></a>
+<span class="tag">The spreadsheet that fills itself in</span><span class="spacer"></span>
+<div class="theme" role="group" aria-label="Theme"><button data-t="pastel" onclick="setTheme('pastel')">Pastel</button><button data-t="electric" onclick="setTheme('electric')">Electric</button></div></header>
+<div class="ribbon" role="toolbar">{menu}<span class="sep"></span>
+<button class="rb primary" onclick="runNow(this)">{ICONS["run"]}<span>Run agent</span></button>
+<div class="state" id="state"><span class="dot"></span>Loading…</div></div>
+<div class="fx"><div class="ref" id="ref">A1</div><div class="fxl">fx</div><input id="fxin" readonly aria-label="Cell contents" placeholder="Every run of the agent, newest first"></div>
+<div class="main"><div class="gridwrap"><div id="grid"></div></div></div>
+<nav class="bottom"><div class="tabs" id="tabs"><a href="/">Companies</a><a class="on" href="/runs">Runs</a><span id="xtabs" style="display:contents"></span><button class="addtab" onclick="addMainSheet()" title="Add a sheet" aria-label="Add a sheet">+</button></div>
+<span class="stats"></span><button class="petshow" id="petshow" hidden onclick="petShow()">Show Scout</button></nav></div>
+{OPEN_DIALOG}
+{PET_HTML}
+<div class="toast" id="toast" role="status"></div>
+<script src="/static/vendor/jsuites.js"></script><script src="/static/vendor/jspreadsheet.js"></script>
+<script>window.FILE_ID = "main"; window.ON_FILE_PAGE = false;
+{BASE_JS}
+{FILES_JS}
+{RUNS_JS}
+{PET_JS}
+setTheme(root.dataset.theme || 'pastel');</script></body></html>"""

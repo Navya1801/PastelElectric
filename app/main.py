@@ -360,5 +360,5 @@ def file_page(fid: str):
 
 @app.get("/runs", response_class=HTMLResponse)
 def runs_page():
-    from app.dashboard import render
-    return render(list_companies(), list_runs(20), None, settings, None, tab="runs")
+    from app.book import render_runs
+    return HTMLResponse(render_runs())
