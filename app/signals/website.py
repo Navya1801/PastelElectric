@@ -38,7 +38,9 @@ EXTRACT_JS = """
 
 
 def launch_args() -> list[str]:
-    return ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+    # Kept small for a 512 MB free instance: one renderer, no zygote helper.
+    return ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--no-zygote",
+            "--renderer-process-limit=1", "--disable-extensions"]
 
 
 def _classify_links(links: list[dict], site: str) -> dict:

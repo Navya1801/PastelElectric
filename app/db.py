@@ -152,6 +152,19 @@ def save_signals(s: Session, company: Company, signals: list[dict]) -> None:
         row.fetched_at = utcnow()
 
 
+def clear_interrupted(s: Session) -> int:
+    """On startup nothing can still be running (one instance), so a 'running' run was cut off by a
+    restart or redeploy. Mark it failed and put its half-done companies back in the queue."""
+    n = 0
+    for r in s.scalars(select(Run).where(Run.status == "running")).all():
+        r.status, r.finished_at, n = "failed", utcnow(), n + 1
+        r.summary = {"note": "interrupted by a restart"}
+    for c in s.scalars(select(Company).where(Company.status == "processing")).all():
+        c.status, c.last_error = "error", "interrupted by a restart; will retry"
+    s.commit()
+    return n
+
+
 def start_run(s: Session, trigger: str, stale_minutes: int = 30) -> Run | None:
     """Take the run lock. Returns None if another run is still going (and isn't stale)."""
     cutoff = utcnow() - timedelta(minutes=stale_minutes)

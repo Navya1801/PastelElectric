@@ -54,3 +54,21 @@ def test_discovers_models_when_all_names_are_gone(monkeypatch):
 def test_friendly_errors():
     assert judge.friendly_error("Client error '404 Not Found' for url https://x") == "the AI model could not be reached"
     assert "quota" in judge.friendly_error("HTTP 429: RESOURCE_EXHAUSTED")
+
+
+def test_restart_clears_interrupted_run(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db import Base, Company, Run, clear_interrupted, start_run
+    eng = create_engine(f"sqlite:///{tmp_path}/t.db")
+    Base.metadata.create_all(eng)
+    S = sessionmaker(eng)
+    with S() as s:
+        s.add(Run(trigger="api", status="running"))
+        s.add(Company(name="Acme", key="acme", status="processing"))
+        s.commit()
+        assert start_run(s, "api") is None
+        assert clear_interrupted(s) == 1
+        assert s.query(Company).one().status == "error"
+        assert start_run(s, "api") is not None

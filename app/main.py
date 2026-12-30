@@ -18,7 +18,7 @@ from sqlalchemy import desc, select
 import app.judge as judge_mod
 from app.ask import answer as scout_answer
 from app.config import get_settings
-from app.db import Company, Run, company_key, session_factory
+from app.db import Company, Run, clear_interrupted, company_key, session_factory
 from app.pipeline import FIT_LABELS, run_once
 from app.sheets import HEADERS, INPUT_COLS, OUTPUT_COLS, custom_columns, open_sheet, shift_formula_rows
 
@@ -62,6 +62,12 @@ def _run_in_background(trigger: str, force: list[str] | None = None) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     scheduler = None
+    try:
+        with Session() as s:
+            if clear_interrupted(s):
+                log.info("cleared a run interrupted by a restart")
+    except Exception as exc:  # never block startup on this
+        log.warning("could not clear interrupted runs: %s", exc)
     if settings.scheduler_enabled:
         scheduler = BackgroundScheduler(timezone="UTC")
         scheduler.add_job(lambda: run_once(settings, trigger="schedule"), "interval",
