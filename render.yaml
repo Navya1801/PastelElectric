@@ -1,7 +1,7 @@
 # Render Blueprint: free Docker web service. Secrets are typed into Render's dashboard, not here.
 services:
   - type: web
-    name: company-intel-agent
+    name: pastelelectric
     runtime: docker
     plan: free
     healthCheckPath: /health
