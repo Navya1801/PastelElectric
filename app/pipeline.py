@@ -172,7 +172,8 @@ def run_once(settings: Settings, trigger: str = "cli", force: list[str] | None =
                     reason = "run on demand"
                 if reason is None:
                     best = best_verdict(c)
-                    if best is not None and row.fit != sheet_values(best)["Fit"]:
+                    want = sheet_values(best) if best is not None else None
+                    if want and (row.fit != want["Fit"] or row.status != want["Status"]):
                         sheet.write(row.row_number, sheet_values(best))     # the Sheet drifted: put the verdict back
                         summary["restored"] += 1
                     else:
