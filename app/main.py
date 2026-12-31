@@ -1,6 +1,7 @@
 """Web app: a small dashboard, a JSON API, and the scheduler that keeps the pipeline running."""
 from __future__ import annotations
 
+import hmac
 import logging
 import threading
 import time
@@ -173,6 +174,18 @@ async def page_errors(request: Request, exc: HTTPException):
 # Pages and APIs need a signed-in account. A shared link (?nb= or /file/<id>) may be opened without one
 # when its owner chose "anyone with the link"; those routes check the file's access themselves.
 _OPEN_PATHS = ("/login", "/logout", "/api/auth/", "/static/", "/health", "/favicon")
+# The scheduled GitHub workflow has no account: it starts a run and reads the run list with the RUN_TOKEN.
+_TOKEN_PATHS = ("/api/run", "/api/runs")
+
+
+def _token_check(authorization: str | None) -> bool:
+    """True when the request carries the right RUN_TOKEN, False when it carries none.
+    A wrong token is refused outright, so it never falls through to the signed-in checks."""
+    if not authorization:
+        return False
+    if settings.run_token and hmac.compare_digest(authorization, f"Bearer {settings.run_token}"):
+        return True
+    raise HTTPException(401, "wrong run token")
 
 
 @app.middleware("http")
@@ -180,7 +193,7 @@ async def need_sign_in(request: Request, call_next):
     path = request.url.path
     if path.startswith(_OPEN_PATHS):
         return await call_next(request)
-    if path == "/api/run" and request.headers.get("authorization"):
+    if path in _TOKEN_PATHS and request.headers.get("authorization"):
         return await call_next(request)            # the scheduled GitHub workflow, checked by its token
     me = auth.current_user(request)
     link = "nb" in request.query_params or path.startswith(("/file/", "/api/files/"))
@@ -261,11 +274,11 @@ def get_company(name: str, request: Request):
 
 
 @app.get("/api/runs")
-def list_runs(request: Request, limit: int = 10):
-    nb = notebook(request)
+def list_runs(request: Request, limit: int = 10, authorization: str | None = Header(default=None)):
+    nb_id = files_mod.MAIN_ID if _token_check(authorization) else notebook(request).id
     with Session() as s:
         q = select(Run).order_by(desc(Run.id)).limit(min(limit, 50))
-        q = q.where((Run.owner == nb.id) | Run.owner.is_(None)) if nb.id == files_mod.MAIN_ID else q.where(Run.owner == nb.id)
+        q = q.where((Run.owner == nb_id) | Run.owner.is_(None)) if nb_id == files_mod.MAIN_ID else q.where(Run.owner == nb_id)
         runs = s.scalars(q).all()
         return [{"id": r.id, "trigger": r.trigger, "status": r.status,
                  "started_at": r.started_at.isoformat() + "Z",
@@ -282,9 +295,7 @@ class RunRequest(BaseModel):
 def trigger_run(request: Request, body: RunRequest | None = None, authorization: str | None = Header(default=None)):
     """Start a run now. With the RUN_TOKEN (the scheduled GitHub workflow) it runs the Google Sheet notebook;
     otherwise it runs the notebook the person can edit, at most once a minute per notebook."""
-    authed = bool(settings.run_token) and authorization == f"Bearer {settings.run_token}"
-    if authorization and not authed:
-        raise HTTPException(401, "wrong run token")
+    authed = _token_check(authorization)
     nb_id = files_mod.MAIN_ID if authed else notebook(request, "edit").id
     now = time.time()
     if not authed:

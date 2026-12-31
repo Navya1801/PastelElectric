@@ -59,6 +59,19 @@ def test_run_trigger_cooldown_and_token(tmp_path, monkeypatch):
     assert r.status_code == 200 and r.json()["trigger"] == "github"
 
 
+def test_scheduled_workflow_works_without_an_account(tmp_path, monkeypatch):
+    """The GitHub workflow is signed out: with the token it can start a run and read the run list."""
+    c = make_client(tmp_path, monkeypatch, email=None)
+    token = {"Authorization": "Bearer secret"}
+    assert c.get("/api/runs?limit=1").status_code == 401                      # signed out, no token
+    assert c.get("/api/runs?limit=1", headers=token).json() == []
+    assert c.post("/api/run", headers=token, json={"trigger": "github-schedule"}).status_code == 200
+    wrong = {"Authorization": "Bearer nope"}
+    assert c.get("/api/runs?limit=1", headers=wrong).status_code == 401
+    assert c.post("/api/run", headers=wrong).status_code == 401
+    assert c.get("/api/companies", headers=token).status_code == 401           # the token opens nothing else
+
+
 def test_add_company_goes_to_sheet(tmp_path, monkeypatch):
     c = make_client(tmp_path, monkeypatch)
     assert c.post("/api/add", json={"company": "Acme", "website": "acme.com"}).status_code == 200
